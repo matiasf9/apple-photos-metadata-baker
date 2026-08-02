@@ -1,0 +1,12 @@
+# Local Python Virtual Environment
+venv/
+
+# Temporary Export Directory
+export_temp/
+
+# Python Cache
+__pycache__/
+*.pyc
+
+# macOS metadata
+.DS_Store
