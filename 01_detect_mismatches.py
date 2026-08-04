@@ -82,6 +82,15 @@ def main():
     parser = argparse.ArgumentParser(description="Detect metadata mismatches in Apple Photos library.")
     parser.add_argument("--dry-run", action="store_true", help="Only scan and report mismatches, do not tag or modify albums.")
     parser.add_argument("--db", type=str, help="Path to a specific Apple Photos library folder (.photoslibrary).")
+    parser.add_argument(
+        "--include-timezone-only",
+        action="store_true",
+        help=(
+            "Also flag photos where the displayed date/time is identical and only the recorded "
+            "timezone offset differs. These are usually not manual edits (Photos assigned a different "
+            "timezone interpretation than the original EXIF), so they're excluded by default."
+        ),
+    )
     args = parser.parse_args()
 
     print("Loading Apple Photos database...")
@@ -100,55 +109,99 @@ def main():
     # Filter photos that have local original files
     photos_to_scan = []
     filepaths_to_query = []
+    not_downloaded_count = 0
     for photo in photos_all:
-        if not photo.path or photo.hidden or photo.intrash:
+        if photo.hidden or photo.intrash:
+            continue
+        if not photo.path:
+            # Original not present on disk - typically means it hasn't been downloaded
+            # from iCloud yet (e.g. "Optimize Mac Storage" is on). We can't compare its
+            # EXIF, so it's skipped here and won't be flagged even if it has a mismatch.
+            not_downloaded_count += 1
             continue
         photos_to_scan.append(photo)
         filepaths_to_query.append(os.path.abspath(photo.path))
+
+    if not_downloaded_count:
+        print(
+            f"Note: {not_downloaded_count} photo(s) skipped because their originals aren't downloaded "
+            "locally from iCloud (System Settings > Apple ID > iCloud > Photos > 'Optimize Mac Storage'). "
+            "They will NOT be scanned for mismatches. Switch to 'Download Originals to this Mac' and let "
+            "iCloud finish syncing, then re-run this step for full coverage."
+        )
 
     print(f"Scanning EXIF data for {len(photos_to_scan)} local photos...")
     # Pre-fetch all original GPS coordinates in a single batch
     original_gps_data = get_all_original_gps(filepaths_to_query)
 
     mismatches = []
-    
+    scan_errors = 0
+    tz_only_count = 0
+
     for i, photo in enumerate(photos_to_scan):
-        # 1. Compare Date/Time
-        # photo.date is the database date (with manual changes)
-        # photo.date_original is the original date at import time
-        date_mismatch = False
-        app_date = photo.date
-        exif_date = photo.date_original
-        time_delta = 0.0
-        
-        if app_date and exif_date:
-            time_delta = abs((app_date - exif_date).total_seconds())
-            if time_delta > 60:  # 1-minute threshold
-                date_mismatch = True
+        try:
+            # 1. Compare Date/Time
+            # photo.date is the database date (with manual changes)
+            # photo.date_original is the original date at import time
+            date_mismatch = False
+            tz_only = False
+            app_date = photo.date
+            exif_date = photo.date_original
+            time_delta = 0.0
 
-        # 2. Compare Location (GPS)
-        db_lat = photo.latitude
-        db_lon = photo.longitude
-        
-        # Look up pre-fetched GPS data
-        photo_path_abs = os.path.abspath(photo.path)
-        exif_lat, exif_lon = original_gps_data.get(photo_path_abs, (None, None))
-        
-        loc_mismatch = is_location_mismatch(db_lat, db_lon, exif_lat, exif_lon)
+            if app_date and exif_date:
+                time_delta = abs((app_date - exif_date).total_seconds())
+                # Wall-clock delta ignores tzinfo entirely, so it isolates cases where the
+                # *displayed* date/time is identical and only the recorded UTC offset differs.
+                wall_delta = abs((app_date.replace(tzinfo=None) - exif_date.replace(tzinfo=None)).total_seconds())
+                if wall_delta > 60:  # 1-minute threshold on the displayed date/time
+                    date_mismatch = True
+                elif time_delta > 60:
+                    # Same displayed date/time - Photos and the original EXIF just disagree on
+                    # timezone offset. Usually not a manual edit, so excluded unless requested.
+                    tz_only = True
+                    tz_only_count += 1
+                    if args.include_timezone_only:
+                        date_mismatch = True
 
-        if date_mismatch or loc_mismatch:
-            mismatches.append(photo)
-            reason = []
-            if date_mismatch:
-                reason.append(f"Date delta: {time_delta:.0f}s ({app_date} vs {exif_date})")
-            if loc_mismatch:
-                reason.append(f"Location mismatch: DB({db_lat}, {db_lon}) vs EXIF({exif_lat}, {exif_lon})")
-            
-            print(f"[{len(mismatches)}] Mismatch: {photo.filename} (UUID: {photo.uuid})")
-            print(f"    Reason: {', '.join(reason)}")
+            # 2. Compare Location (GPS)
+            db_lat = photo.latitude
+            db_lon = photo.longitude
+
+            # Look up pre-fetched GPS data
+            photo_path_abs = os.path.abspath(photo.path)
+            exif_lat, exif_lon = original_gps_data.get(photo_path_abs, (None, None))
+
+            loc_mismatch = is_location_mismatch(db_lat, db_lon, exif_lat, exif_lon)
+
+            if date_mismatch or loc_mismatch:
+                mismatches.append(photo)
+                reason = []
+                if date_mismatch and tz_only:
+                    reason.append(f"Timezone-only offset change: {time_delta:.0f}s ({app_date} vs {exif_date})")
+                elif date_mismatch:
+                    reason.append(f"Date delta: {time_delta:.0f}s ({app_date} vs {exif_date})")
+                if loc_mismatch:
+                    reason.append(f"Location mismatch: DB({db_lat}, {db_lon}) vs EXIF({exif_lat}, {exif_lon})")
+
+                print(f"[{len(mismatches)}] Mismatch: {photo.filename} (UUID: {photo.uuid})")
+                print(f"    Reason: {', '.join(reason)}")
+        except Exception as e:
+            scan_errors += 1
+            print(f"Warning: Failed to compare {photo.filename} (UUID: {photo.uuid}): {e}", file=sys.stderr)
 
         if (i + 1) % 5000 == 0:
             print(f"Scanned {i + 1}/{len(photos_to_scan)} photos...")
+
+    if scan_errors:
+        print(f"\nWarning: {scan_errors} photo(s) could not be compared and were skipped (see warnings above).", file=sys.stderr)
+
+    if tz_only_count and not args.include_timezone_only:
+        print(
+            f"\nNote: {tz_only_count} photo(s) had identical displayed date/time and only differed in "
+            "recorded timezone offset - excluded as likely not manual edits. Re-run with "
+            "--include-timezone-only to flag these too."
+        )
 
     print(f"\nScan complete. Found {len(mismatches)} mismatched photos.")
 

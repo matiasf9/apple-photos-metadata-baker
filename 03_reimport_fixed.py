@@ -3,7 +3,16 @@ import os
 import sys
 import argparse
 from pathlib import Path
+import osxphotos
 import photoscript
+
+# Media types osxphotos/Photos can actually export - excludes stray sidecar (.xmp),
+# report (.txt), or other non-media files that might be left behind in export_temp/.
+MEDIA_EXTENSIONS = {
+    ".jpg", ".jpeg", ".heic", ".heif", ".png", ".tif", ".tiff", ".gif", ".bmp",
+    ".mov", ".mp4", ".m4v", ".avi",
+    ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".raf", ".rw2",
+}
 
 def main():
     default_export_dir = Path(__file__).parent / "export_temp"
@@ -18,11 +27,39 @@ def main():
         print(f"Error: Directory {export_path} does not exist. Run Step 2 first.", file=sys.stderr)
         sys.exit(1)
 
-    # Gather file paths (exclude hidden files)
-    import_files = [str(p) for p in export_path.iterdir() if p.is_file() and not p.name.startswith(".")]
+    skipped_non_media = [
+        p.name for p in export_path.iterdir()
+        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() not in MEDIA_EXTENSIONS
+    ]
+    if skipped_non_media:
+        print(f"Ignoring {len(skipped_non_media)} non-media file(s) in {export_path}: {', '.join(skipped_non_media)}")
+
+    import_files = [
+        str(p) for p in export_path.iterdir()
+        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in MEDIA_EXTENSIONS
+    ]
 
     if not import_files:
         print(f"No files found in {export_path} to import.")
+        sys.exit(0)
+
+    # Avoid re-importing (and thus duplicating) photos already reimported by a previous run.
+    try:
+        photosdb = osxphotos.PhotosDB()
+        already_imported = {p.original_filename for p in photosdb.photos(albums=[args.album])}
+    except Exception as e:
+        print(f"Warning: could not check for already-imported photos, proceeding without dedup: {e}", file=sys.stderr)
+        already_imported = set()
+
+    if already_imported:
+        before = len(import_files)
+        import_files = [f for f in import_files if Path(f).name not in already_imported]
+        skipped_dupe = before - len(import_files)
+        if skipped_dupe:
+            print(f"Skipping {skipped_dupe} file(s) already present in '{args.album}' from a previous run.")
+
+    if not import_files:
+        print("Nothing new to import - all files already present in the target album.")
         sys.exit(0)
 
     print(f"Found {len(import_files)} fixed photo(s) to import.")
