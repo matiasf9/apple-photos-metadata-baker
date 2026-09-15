@@ -46,11 +46,16 @@ def original_gps(photo):
     photo.exif_info). This is the same source osxphotos uses for photo.date_original, so
     it works even when the original file isn't downloaded from iCloud.
 
-    Returns (None, None) when the original had no usable location.
+    Returns:
+        (lat, lon)   - the original's location
+        (None, None) - Photos recorded that the original had no location
+        None         - unknown: Photos has no EXIF snapshot row for this asset at all, so
+                       "no location" can't be told apart from "not recorded". Callers must
+                       skip the comparison rather than treat it as a manually added location.
     """
     info = photo.exif_info
     if info is None:
-        return (None, None)
+        return None
     lat, lon = info.latitude, info.longitude
     if lat is None or lon is None:
         return (None, None)
@@ -121,6 +126,8 @@ def main():
     mismatches = []
     scan_errors = 0
     tz_only_count = 0
+    unknown_original_gps = 0
+    reason_counts = {"date changed": 0, "timezone only": 0, "location added": 0, "location removed": 0, "location moved": 0}
 
     for i, photo in enumerate(photos_to_scan):
         try:
@@ -137,17 +144,34 @@ def main():
 
             # 2. Compare Location (GPS)
             db_lat, db_lon = photo.latitude, photo.longitude
-            exif_lat, exif_lon = original_gps(photo)
-            loc_mismatch = is_location_mismatch(db_lat, db_lon, exif_lat, exif_lon)
+            original = original_gps(photo)
+            if original is None:
+                # No EXIF snapshot for this asset: can't know whether a location was added.
+                unknown_original_gps += 1
+                exif_lat = exif_lon = None
+                loc_mismatch = False
+            else:
+                exif_lat, exif_lon = original
+                loc_mismatch = is_location_mismatch(db_lat, db_lon, exif_lat, exif_lon)
 
             if date_change or loc_mismatch:
                 mismatches.append(photo)
                 reason = []
                 if date_change:
                     delta = abs((app_date - exif_date).total_seconds())
-                    label = "Timezone-only offset change" if date_change == "tz_only" else "Date delta"
-                    reason.append(f"{label}: {delta:.0f}s ({app_date} vs {exif_date})")
+                    if date_change == "tz_only":
+                        reason_counts["timezone only"] += 1
+                        reason.append(f"Timezone-only offset change: {delta:.0f}s ({app_date} vs {exif_date})")
+                    else:
+                        reason_counts["date changed"] += 1
+                        reason.append(f"Date delta: {delta:.0f}s ({app_date} vs {exif_date})")
                 if loc_mismatch:
+                    if exif_lat is None:
+                        reason_counts["location added"] += 1
+                    elif db_lat is None:
+                        reason_counts["location removed"] += 1
+                    else:
+                        reason_counts["location moved"] += 1
                     reason.append(f"Location mismatch: DB({db_lat}, {db_lon}) vs EXIF({exif_lat}, {exif_lon})")
 
                 print(f"[{len(mismatches)}] Mismatch: {photo.filename} (UUID: {photo.uuid})")
@@ -169,7 +193,15 @@ def main():
             "--include-timezone-only to flag these too."
         )
 
+    if unknown_original_gps:
+        print(
+            f"\nNote: {unknown_original_gps} photo(s) have no original-EXIF snapshot in the Photos database, "
+            "so a manually added/changed location on them can't be detected (date changes still are)."
+        )
+
     print(f"\nScan complete. Found {len(mismatches)} mismatched photos.")
+    print("  By reason: " + ", ".join(f"{label}: {count}" for label, count in reason_counts.items()))
+    print("  Sanity check: a very large 'location added' count usually means originals without GPS, not manual edits.")
 
     if args.dry_run:
         print("Dry-run mode: skipping album creation and photo tagging.")

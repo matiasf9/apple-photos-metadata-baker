@@ -25,7 +25,7 @@ If you use iCloud Photos with **"Optimize Mac Storage"** enabled (`System Settin
 Two scope notes:
 - **Hidden photos are skipped** by Step 1.
 - Step 2 exports the **original** pixels. Any crops/filters/retouches you made in Photos are not carried over (only the date/time/location metadata is), and the cleanup step deletes the edited version. If that matters for some photos, handle those by hand.
-- Step 1 relies on the original EXIF date Photos snapshots at import (`ZEXTENDEDATTRIBUTES`), which Photos only started recording in macOS Ventura. For photos imported before that it may be unset, in which case an edited date on those photos is not detectable and they won't be flagged. Sanity-check the dry run against an old photo you know you edited.
+- Step 1 compares against the snapshot of the original file's EXIF that Photos keeps in its database (`ZEXTENDEDATTRIBUTES`). The original *date* in that snapshot was only added in macOS Ventura, so for photos imported before that an edited date may not be detectable. If an asset has no snapshot row at all, location changes on it can't be detected either; the scan tells you how many such photos there are. Sanity-check the dry run against an old photo you know you edited, and treat a surprisingly large "location added" count as a sign that those originals simply had no GPS.
 
 ---
 
@@ -66,11 +66,11 @@ Scan your Photos library and group all flagged files into a `"Mismatched_Metadat
 By default, photos whose displayed date/time is identical to the original and only differ in recorded timezone offset are treated as false positives (not a manual edit) and excluded. Pass `--include-timezone-only` to flag those too.
 
 ### Step 2: Export & EXIF Baking
-Export all photos from `"Mismatched_Metadata"` to the local `export_temp/` directory (including each photo's Live Photo video and RAW pair, if any) and bake the database date/time/location into each file with `exiftool`:
+Export all photos from `"Mismatched_Metadata"` into the local `export_temp/` directory — one folder per photo, named by its Photos UUID, holding the original file plus its Live Photo video and RAW pair if any — and bake the database date/time/location into each file with `exiftool`:
 ```bash
 ./venv/bin/python 02_export_and_bake.py
 ```
-Re-running is safe: files are overwritten in place rather than duplicated.
+Per-photo folders are what make this safe: Photos libraries are full of unrelated files that share a name (`IMG_0001.JPG` from several devices), and a flat folder would let one overwrite another. Re-running is also safe: each photo's folder is overwritten in place rather than duplicated.
 
 If any photo couldn't be exported **or** baked (not yet downloaded from iCloud, an export error, or an `exiftool` error), the script exits non-zero and lists them in `export_temp/_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt` — **do not delete those from the `Mismatched_Metadata` album** in the cleanup step below until you've resolved them (re-run with `--force-download` to fetch missing originals from iCloud, slower but complete). A photo is only counted as done when its metadata was actually written.
 
@@ -79,13 +79,13 @@ Import the baked files back into Photos.app under a new album `"Mismatched_Metad
 ```bash
 ./venv/bin/python 03_reimport_fixed.py
 ```
-Files are imported in batches that never separate a Live Photo's still from its video, so Photos pairs them again. Re-running skips anything already in the album.
+Files are imported in batches that never separate a Live Photo's still from its video, so Photos pairs them again. Re-running skips photos already in the album (matched by original filename **and** size, so same-named photos aren't confused).
 
 ---
 
 ## 🧹 Verification & Cleanup
 
-1. **Verify**: Open Photos.app, go to `"Mismatched_Metadata_Fixed"`, and confirm that the dates and locations look correct, and that the count matches what you expect (check Step 2's output/report for any photos that were skipped or failed).
+1. **Verify**: Open Photos.app, go to `"Mismatched_Metadata_Fixed"`, and confirm that the dates and locations look correct, and that the count matches what you expect: it should equal the number of photos in `"Mismatched_Metadata"` minus anything listed in Step 2's report (`export_temp/_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt`, only present if something failed).
 2. **Delete Old Versions**:
    - Open the `"Mismatched_Metadata"` album in Photos.app.
    - **Only if every photo was successfully fixed** (no skipped/failed entries from Step 2) — select all photos inside this album (`Cmd + A`).

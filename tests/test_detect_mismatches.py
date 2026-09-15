@@ -40,8 +40,14 @@ class OriginalGpsTests(unittest.TestCase):
         photo = SimpleNamespace(exif_info=SimpleNamespace(latitude=40.4168, longitude=-3.7038))
         self.assertEqual(detect.original_gps(photo), (40.4168, -3.7038))
 
-    def test_no_exif_info_means_no_location(self):
+    def test_no_exif_snapshot_means_unknown_not_no_location(self):
+        # Without a ZEXTENDEDATTRIBUTES row we can't tell "no GPS" from "not recorded", so the
+        # caller must skip the comparison instead of flagging a location as manually added.
         photo = SimpleNamespace(exif_info=None)
+        self.assertIsNone(detect.original_gps(photo))
+
+    def test_null_coordinates_in_snapshot_mean_original_had_no_location(self):
+        photo = SimpleNamespace(exif_info=SimpleNamespace(latitude=None, longitude=None))
         self.assertEqual(detect.original_gps(photo), (None, None))
 
     def test_photos_minus_180_sentinel_means_no_location(self):

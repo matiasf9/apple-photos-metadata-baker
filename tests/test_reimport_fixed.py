@@ -1,54 +1,91 @@
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
 from tests.helpers import load_script
 
 reimport = load_script("03_reimport_fixed")
 
 
-class ChunkImportFilesTests(unittest.TestCase):
-    def test_live_photo_pair_is_never_split_across_chunks(self):
-        files = ["/e/a.heic", "/e/a.mov", "/e/b.heic", "/e/b.mov", "/e/c.jpg"]
-        chunks = reimport.chunk_import_files(files, chunk_size=3)
+class ChunkGroupsTests(unittest.TestCase):
+    def test_a_group_is_never_split_across_chunks(self):
+        groups = [["a.heic", "a.mov"], ["b.heic", "b.mov"], ["c.jpg"]]
         self.assertEqual(
-            chunks,
-            [["/e/a.heic", "/e/a.mov"], ["/e/b.heic", "/e/b.mov", "/e/c.jpg"]],
+            reimport.chunk_groups(groups, chunk_size=3),
+            [["a.heic", "a.mov"], ["b.heic", "b.mov", "c.jpg"]],
         )
 
-    def test_unrelated_files_fill_chunks_to_size(self):
-        files = [f"/e/{n}.jpg" for n in "abcde"]
-        chunks = reimport.chunk_import_files(files, chunk_size=2)
-        self.assertEqual([len(c) for c in chunks], [2, 2, 1])
+    def test_single_file_groups_fill_chunks_to_size(self):
+        groups = [[f"{n}.jpg"] for n in "abcde"]
+        self.assertEqual([len(c) for c in reimport.chunk_groups(groups, chunk_size=2)], [2, 2, 1])
 
-    def test_pairing_ignores_case_of_stem_and_extension(self):
-        files = ["/e/Img_1.HEIC", "/e/IMG_1.mov", "/e/z.jpg"]
-        chunks = reimport.chunk_import_files(files, chunk_size=2)
-        self.assertEqual(chunks[0], ["/e/Img_1.HEIC", "/e/IMG_1.mov"])
-
-    def test_order_is_deterministic_regardless_of_input_order(self):
-        shuffled = ["/e/b.mov", "/e/c.jpg", "/e/a.mov", "/e/b.heic", "/e/a.heic"]
-        chunks = reimport.chunk_import_files(shuffled, chunk_size=10)
-        self.assertEqual(chunks, [["/e/a.heic", "/e/a.mov", "/e/b.heic", "/e/b.mov", "/e/c.jpg"]])
+    def test_group_larger_than_chunk_size_is_kept_whole(self):
+        groups = [["a.jpg"], ["b.cr2", "b.jpg", "b.mov"], ["c.jpg"]]
+        self.assertEqual(
+            reimport.chunk_groups(groups, chunk_size=2),
+            [["a.jpg"], ["b.cr2", "b.jpg", "b.mov"], ["c.jpg"]],
+        )
 
     def test_empty_input_gives_no_chunks(self):
-        self.assertEqual(reimport.chunk_import_files([], chunk_size=20), [])
+        self.assertEqual(reimport.chunk_groups([], chunk_size=20), [])
 
 
+class CollectExportGroupsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def touch(self, *parts):
+        path = self.root.joinpath(*parts)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+        return str(path)
+
+    def test_each_photo_folder_is_one_group_with_files_sorted(self):
+        a_mov = self.touch("UUID-A", "IMG_1.mov")
+        a_heic = self.touch("UUID-A", "IMG_1.HEIC")
+        b_jpg = self.touch("UUID-B", "IMG_1.JPG")
+        groups = reimport.collect_export_groups(self.root)
+        self.assertEqual(groups, [[a_heic, a_mov], [b_jpg]])
+
+    def test_non_media_files_are_ignored_and_reported(self):
+        a = self.touch("UUID-A", "IMG_1.JPG")
+        self.touch("UUID-A", "IMG_1.JPG.xmp")
+        self.touch("_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt")
+        self.touch(".DS_Store")
+        groups = reimport.collect_export_groups(self.root)
+        self.assertEqual(groups, [[a]])
+
+    def test_folder_without_media_is_not_a_group(self):
+        self.touch("UUID-A", "notes.txt")
+        self.assertEqual(reimport.collect_export_groups(self.root), [])
 
 
-class FilesNotYetImportedTests(unittest.TestCase):
-    def test_keeps_files_that_are_not_in_the_album_yet(self):
-        result = reimport.files_not_yet_imported(["/e/a.jpg", "/e/b.jpg"], already_imported={"a.jpg"})
-        self.assertEqual(result, ["/e/b.jpg"])
+class AlreadyImportedTests(unittest.TestCase):
+    def test_keys_are_lowercase_name_and_size(self):
+        photos = [SimpleNamespace(original_filename="IMG_1.JPG", original_filesize=123)]
+        self.assertEqual(reimport.already_imported_keys(photos), {("img_1.jpg", 123)})
 
-    def test_drops_live_photo_video_when_its_still_was_already_imported(self):
-        # Photos folds the .mov into the still's asset, so only "a.heic" shows up as an
-        # original_filename in the album; the .mov must still be treated as imported.
-        result = reimport.files_not_yet_imported(["/e/a.heic", "/e/a.mov", "/e/b.heic"], already_imported={"a.heic"})
-        self.assertEqual(result, ["/e/b.heic"])
+    def test_photos_without_a_filename_are_ignored(self):
+        photos = [SimpleNamespace(original_filename=None, original_filesize=123)]
+        self.assertEqual(reimport.already_imported_keys(photos), set())
 
-    def test_matching_ignores_case(self):
-        result = reimport.files_not_yet_imported(["/e/IMG_1.JPG"], already_imported={"img_1.jpg"})
-        self.assertEqual(result, [])
+    def test_group_is_imported_when_any_file_matches_name_and_size(self):
+        sizes = {"/e/A/IMG_1.HEIC": 10, "/e/A/IMG_1.mov": 20}
+        already = {("img_1.heic", 10)}
+        self.assertTrue(
+            reimport.group_already_imported(["/e/A/IMG_1.HEIC", "/e/A/IMG_1.mov"], already, size_of=sizes.get)
+        )
+
+    def test_same_name_but_different_size_is_a_different_photo(self):
+        sizes = {"/e/B/IMG_1.JPG": 999}
+        already = {("img_1.jpg", 10)}
+        self.assertFalse(reimport.group_already_imported(["/e/B/IMG_1.JPG"], already, size_of=sizes.get))
+
 
 if __name__ == "__main__":
     unittest.main()

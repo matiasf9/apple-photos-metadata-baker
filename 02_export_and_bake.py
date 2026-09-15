@@ -5,8 +5,7 @@ from pathlib import Path
 import osxphotos
 from osxphotos import ExportOptions, PhotoExporter
 from osxphotos.exiftool import get_exiftool_path
-
-REPORT_FILENAME = "_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt"
+from pipeline_common import REPORT_FILENAME
 
 
 def build_export_options(force_download, timeout):
@@ -34,7 +33,19 @@ def build_export_options(force_download, timeout):
     )
 
 
-def _describe(entry):
+def export_destination(export_root, photo):
+    """
+    Each photo gets its own folder, named by its Photos UUID. Original filenames collide
+    constantly in a Photos library (IMG_0001.JPG from several devices, WhatsApp, camera-roll
+    rollovers), and a flat folder with overwrite=True would silently replace one photo's
+    export with another's - which Step 3 would then never import while the cleanup step
+    deletes the original. Per-photo folders keep the original filename intact and keep a Live
+    Photo's still + video (and RAW pair) together.
+    """
+    return export_root / photo.uuid
+
+
+def _format_error_entry(entry):
     """ExportResults error lists hold (filename, message) tuples; be tolerant of plain strings."""
     if isinstance(entry, (tuple, list)) and len(entry) == 2:
         return f"{Path(str(entry[0])).name}: {entry[1]}"
@@ -48,9 +59,11 @@ def export_problems(results):
     missing. exiftool warnings are not included (they're informational).
     """
     problems = []
-    problems += [f"export error - {_describe(e)}" for e in results.error]
-    problems += [f"exiftool error - {_describe(e)}" for e in results.exiftool_error]
+    problems += [f"export error - {_format_error_entry(e)}" for e in results.error]
+    problems += [f"exiftool error - {_format_error_entry(e)}" for e in results.exiftool_error]
     problems += [f"original missing (not downloaded from iCloud) - {Path(str(m)).name}" for m in results.missing]
+    if not results.exported and not problems:
+        problems.append("nothing was exported")
     return problems
 
 
@@ -117,14 +130,16 @@ def main():
 
         print(f"[{idx+1}/{len(photos)}] Exporting + baking {photo.filename}...")
         try:
-            results = PhotoExporter(photo).export(str(export_path), options=options)
+            dest = export_destination(export_path, photo)
+            dest.mkdir(exist_ok=True)
+            results = PhotoExporter(photo).export(str(dest), options=options)
         except Exception as e:
             print(f"Error exporting photo {photo.filename}: {e}", file=sys.stderr)
             failed.append((photo, [f"export raised: {e}"]))
             continue
 
         for entry in results.exiftool_warning:
-            print(f"    exiftool warning - {_describe(entry)}")
+            print(f"    exiftool warning - {_format_error_entry(entry)}")
 
         problems = export_problems(results)
         if problems:
@@ -135,9 +150,13 @@ def main():
 
         exported_count += 1
 
+    report_path = export_path / REPORT_FILENAME
+    if not (skipped_missing or failed) and report_path.exists():
+        # A previous run's report is stale once everything has been baked successfully.
+        report_path.unlink()
+
     if skipped_missing or failed:
         print(f"\nWarning: {len(skipped_missing)} photo(s) skipped (not downloaded locally) and {len(failed)} photo(s) failed to export/bake.", file=sys.stderr)
-        report_path = export_path / REPORT_FILENAME
         with open(report_path, "w") as f:
             f.write("These photos from the source album were NOT successfully exported/baked.\n")
             f.write(f"Do not delete them from the '{args.album}' album until resolved,\n")
@@ -152,7 +171,7 @@ def main():
                     f.write(f"      {problem}\n")
         print(f"Details written to: {report_path}", file=sys.stderr)
 
-    print(f"\n{exported_count}/{len(photos)} photo(s) exported and baked into: {export_path}")
+    print(f"\n{exported_count}/{len(photos)} photo(s) exported and baked into per-photo folders under: {export_path}")
     if skipped_missing or failed:
         print(
             f"IMPORTANT: {len(skipped_missing) + len(failed)} photo(s) were NOT baked - see the report above. "

@@ -1,4 +1,6 @@
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
 from osxphotos.exportoptions import ExportResults
 
@@ -58,9 +60,25 @@ class ExportProblemsTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("disk full", problems[0])
 
+    def test_nothing_exported_is_a_problem(self):
+        self.assertEqual(len(bake.export_problems(ExportResults())), 1)
+
     def test_exiftool_warning_is_not_a_problem(self):
         results = ExportResults(exported=["/tmp/IMG_4.jpg"], exiftool_warning=[("/tmp/IMG_4.jpg", "minor")])
         self.assertEqual(bake.export_problems(results), [])
+
+
+class ExportDestinationTests(unittest.TestCase):
+    def test_photos_with_the_same_filename_get_different_folders(self):
+        root = Path("/e")
+        a = SimpleNamespace(uuid="AAAA-1", original_filename="IMG_0001.JPG")
+        b = SimpleNamespace(uuid="BBBB-2", original_filename="IMG_0001.JPG")
+        self.assertNotEqual(bake.export_destination(root, a), bake.export_destination(root, b))
+
+    def test_destination_is_inside_the_export_root(self):
+        photo = SimpleNamespace(uuid="AAAA-1", original_filename="IMG_0001.JPG")
+        dest = bake.export_destination(Path("/e"), photo)
+        self.assertEqual(dest.parent, Path("/e"))
 
 
 if __name__ == "__main__":
