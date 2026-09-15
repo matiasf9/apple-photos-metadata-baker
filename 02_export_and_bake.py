@@ -1,10 +1,58 @@
 #!/usr/bin/env python3
-import os
 import sys
 import argparse
-import subprocess
 from pathlib import Path
 import osxphotos
+from osxphotos import ExportOptions, PhotoExporter
+from osxphotos.exiftool import get_exiftool_path
+
+REPORT_FILENAME = "_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt"
+
+
+def build_export_options(force_download, timeout):
+    """
+    Export the original file (plus Live Photo video and RAW pair) and have osxphotos bake the
+    database metadata straight into it with exiftool. osxphotos writes the adjusted date/time,
+    UTC offset and GPS to the tags consumers actually read (EXIF:DateTimeOriginal,
+    EXIF:OffsetTimeOriginal, EXIF:GPSLatitude/Longitude(+Ref), and QuickTime:CreateDate /
+    GPSCoordinates for videos), so no sidecar round-trip is needed.
+
+    overwrite=True keeps re-runs idempotent instead of producing "IMG_1234 (1).JPG" duplicates
+    that Step 3 would import twice.
+
+    download_missing only fetches originals that aren't on disk (via Photos.app); everything
+    else is still a plain filesystem export.
+    """
+    return ExportOptions(
+        exiftool=True,
+        edited=False,
+        live_photo=True,
+        raw_photo=True,
+        overwrite=True,
+        download_missing=force_download,
+        timeout=timeout,
+    )
+
+
+def _describe(entry):
+    """ExportResults error lists hold (filename, message) tuples; be tolerant of plain strings."""
+    if isinstance(entry, (tuple, list)) and len(entry) == 2:
+        return f"{Path(str(entry[0])).name}: {entry[1]}"
+    return str(entry)
+
+
+def export_problems(results):
+    """
+    Return a list of human-readable problems from an osxphotos ExportResults that mean the
+    photo can NOT be trusted as baked: export errors, exiftool errors, and originals that were
+    missing. exiftool warnings are not included (they're informational).
+    """
+    problems = []
+    problems += [f"export error - {_describe(e)}" for e in results.error]
+    problems += [f"exiftool error - {_describe(e)}" for e in results.exiftool_error]
+    problems += [f"original missing (not downloaded from iCloud) - {Path(str(m)).name}" for m in results.missing]
+    return problems
+
 
 def main():
     default_export_dir = Path(__file__).parent / "export_temp"
@@ -18,7 +66,7 @@ def main():
         help=(
             "For photos not yet downloaded from iCloud (e.g. 'Optimize Mac Storage' is on), "
             "ask Photos.app to download the original before exporting instead of skipping it. "
-            "Slower (uses AppleScript per photo) and can stall if iCloud is slow/offline."
+            "Slower (uses AppleScript per missing photo) and can stall if iCloud is slow/offline."
         ),
     )
     parser.add_argument(
@@ -28,6 +76,12 @@ def main():
         help="Timeout in seconds to wait for each iCloud download when --force-download is used.",
     )
     args = parser.parse_args()
+
+    try:
+        get_exiftool_path()
+    except FileNotFoundError:
+        print("Error: exiftool is not installed or not in PATH (brew install exiftool).", file=sys.stderr)
+        sys.exit(1)
 
     export_path = Path(args.export_dir).resolve()
     export_path.mkdir(parents=True, exist_ok=True)
@@ -44,9 +98,12 @@ def main():
         print(f"No photos found in album '{args.album}'. Has Step 1 been run?")
         sys.exit(0)
 
-    print(f"Exporting {len(photos)} photos to {export_path}...")
+    options = build_export_options(force_download=args.force_download, timeout=args.download_timeout)
+
+    print(f"Exporting {len(photos)} photos to {export_path} and baking metadata with exiftool...")
     skipped_missing = []
-    failed_export = []
+    failed = []  # (photo, [problem, ...])
+    exported_count = 0
     for idx, photo in enumerate(photos):
         # If the original hasn't been downloaded from iCloud yet (e.g. "Optimize Mac
         # Storage" evicted it), photo.path is None and a direct filesystem export will
@@ -58,83 +115,53 @@ def main():
                 continue
             print(f"[{idx+1}/{len(photos)}] {photo.filename} not downloaded locally; asking Photos.app to fetch the original from iCloud...")
 
-        print(f"[{idx+1}/{len(photos)}] Exporting {photo.filename} with XMP sidecar...")
+        print(f"[{idx+1}/{len(photos)}] Exporting + baking {photo.filename}...")
         try:
-            # Export the photo (plus its Live Photo video and RAW pair, if any) and
-            # generate the XMP sidecar containing the database metadata.
-            photo.export(
-                dest=str(export_path),
-                sidecar_xmp=True,
-                live_photo=True,
-                raw_photo=True,
-                use_photos_export=args.force_download,
-                timeout=args.download_timeout,
-            )
+            results = PhotoExporter(photo).export(str(export_path), options=options)
         except Exception as e:
             print(f"Error exporting photo {photo.filename}: {e}", file=sys.stderr)
-            failed_export.append(photo)
+            failed.append((photo, [f"export raised: {e}"]))
+            continue
 
-    if skipped_missing or failed_export:
-        print(f"\nWarning: {len(skipped_missing)} photo(s) skipped (not downloaded locally) and {len(failed_export)} photo(s) failed to export.", file=sys.stderr)
-        report_path = export_path / "_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt"
+        for entry in results.exiftool_warning:
+            print(f"    exiftool warning - {_describe(entry)}")
+
+        problems = export_problems(results)
+        if problems:
+            for problem in problems:
+                print(f"    {problem}", file=sys.stderr)
+            failed.append((photo, problems))
+            continue
+
+        exported_count += 1
+
+    if skipped_missing or failed:
+        print(f"\nWarning: {len(skipped_missing)} photo(s) skipped (not downloaded locally) and {len(failed)} photo(s) failed to export/bake.", file=sys.stderr)
+        report_path = export_path / REPORT_FILENAME
         with open(report_path, "w") as f:
             f.write("These photos from the source album were NOT successfully exported/baked.\n")
-            f.write("Do not delete them from the 'Mismatched_Metadata' album until resolved,\n")
+            f.write(f"Do not delete them from the '{args.album}' album until resolved,\n")
             f.write("or you will lose their manually-edited metadata permanently.\n\n")
             f.write("Skipped (not downloaded from iCloud):\n")
             for p in skipped_missing:
                 f.write(f"  {p.filename} (UUID: {p.uuid})\n")
-            f.write("\nFailed during export:\n")
-            for p in failed_export:
+            f.write("\nFailed during export/bake:\n")
+            for p, problems in failed:
                 f.write(f"  {p.filename} (UUID: {p.uuid})\n")
+                for problem in problems:
+                    f.write(f"      {problem}\n")
         print(f"Details written to: {report_path}", file=sys.stderr)
 
-    print("\nAll photos exported. Running exiftool to bake metadata...")
-    exiftool_had_errors = False
-    try:
-        # exiftool command to copy tags from the XMP sidecars back into the original image files.
-        # --ext xmp: process all files in the directory EXCEPT xmp files themselves
-        # -overwrite_original: overwrite the original files instead of creating _original backups
-        cmd = [
-            "exiftool",
-            "-tagsfromfile", "%d%f.xmp",
-            "-all:all",
-            "-overwrite_original",
-            "--ext", "xmp",
-            str(export_path)
-        ]
-        print(f"Running command: {' '.join(cmd)}")
-        # Deliberately not using check=True: exiftool exits non-zero if ANY file in the
-        # batch had a problem, even though it bakes files one at a time and most will have
-        # already succeeded. Aborting here would skip sidecar cleanup below and leave stray
-        # .xmp files in export_temp/ for Step 3 to accidentally re-import.
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        print("exiftool output:")
-        print(res.stdout)
-        if res.returncode != 0:
-            exiftool_had_errors = True
-            print(f"Warning: exiftool exited with code {res.returncode}; some files may not have been updated.", file=sys.stderr)
-            if res.stderr:
-                print(res.stderr, file=sys.stderr)
-    except FileNotFoundError:
-        print("Error: exiftool is not installed or not in PATH.", file=sys.stderr)
+    print(f"\n{exported_count}/{len(photos)} photo(s) exported and baked into: {export_path}")
+    if skipped_missing or failed:
+        print(
+            f"IMPORTANT: {len(skipped_missing) + len(failed)} photo(s) were NOT baked - see the report above. "
+            f"Do not bulk-delete '{args.album}' until those are handled.",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
-    print("\nCleaning up XMP sidecar files...")
-    xmp_count = 0
-    for file in export_path.glob("*.xmp"):
-        try:
-            os.remove(file)
-            xmp_count += 1
-        except Exception as e:
-            print(f"Warning: Failed to remove sidecar file {file}: {e}", file=sys.stderr)
-
-    print(f"Successfully cleaned up {xmp_count} sidecar files.")
-    print(f"\nStep 2 complete! Mismatched photos are baked and ready in: {export_path}")
-    if exiftool_had_errors:
-        print("Note: exiftool reported errors above — double-check the affected file(s) before trusting the bake.")
-    if skipped_missing or failed_export:
-        print(f"IMPORTANT: {len(skipped_missing) + len(failed_export)} photo(s) were NOT exported — see the report above. Do not bulk-delete 'Mismatched_Metadata' until those are handled.")
+    print("Step 2 complete!")
 
 if __name__ == "__main__":
     main()

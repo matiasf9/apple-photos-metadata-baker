@@ -8,9 +8,9 @@ A robust, local utility to identify Apple Photos with manually adjusted metadata
 
 - **The Problem**: Manual date/location edits made in Apple Photos are kept in a local SQLite database and are **not** written to the image files. Exporting/syncing these files directly results in a total loss of your curated metadata.
 - **The Solution**: 
-  1. **Detect**: Scans your database to isolate photos where the app metadata differs from the source file EXIF (date diff > 60s, or location coordinates changed/added). Tags them in a Photos album named `"Mismatched_Metadata"`.
-  2. **Bake**: Exports the tagged files with `.xmp` sidecars and uses `exiftool` in a highly optimized batch mode to bake the metadata back into the image binary headers.
-  3. **Re-Import**: Re-imports the fixed images into a `"Mismatched_Metadata_Fixed"` album for verification, enabling you to safely delete the old versions to avoid duplicates.
+  1. **Detect**: Scans your Photos database and compares the date/location Photos currently shows against the original EXIF values Photos recorded when the file was imported (date diff > 60s, or location coordinates changed/added). Tags them in a Photos album named `"Mismatched_Metadata"`. No files are read, so it works even for photos not downloaded from iCloud.
+  2. **Bake**: Exports the tagged originals (plus Live Photo video and RAW pair) and has `osxphotos` drive `exiftool` to write the adjusted date, UTC offset and GPS straight into the tags consumers read (`EXIF:DateTimeOriginal`, `EXIF:OffsetTimeOriginal`, `EXIF:GPS*`, and `QuickTime:CreateDate`/`GPSCoordinates` for videos).
+  3. **Re-Import**: Re-imports the fixed files into a `"Mismatched_Metadata_Fixed"` album for verification, enabling you to safely delete the old versions to avoid duplicates.
 
 ---
 
@@ -18,23 +18,28 @@ A robust, local utility to identify Apple Photos with manually adjusted metadata
 
 This tool reads your Photos library database and Step 3's cleanup instructions have you **permanently delete original photos**. Back up your library first (Time Machine, or a manual copy of your `.photoslibrary` file) so a bug or a mistaken step can't cost you real photos.
 
-You'll also need to grant your terminal (or IDE) **Full Disk Access** in `System Settings > Privacy & Security > Full Disk Access` — `osxphotos` reads the Photos library's SQLite database directly and will fail without it. This is separate from the Automation permission prompt Photos.app itself will show you.
+You'll also need to grant your terminal (or IDE) **Full Disk Access** in `System Settings > Privacy & Security > Full Disk Access` — `osxphotos` reads the Photos library's SQLite database directly and will fail without it. This is separate from the Automation permission prompt Photos.app itself will show you. Quick check: `ls ~/Pictures/Photos\ Library.photoslibrary/database/` should list files, not say "Operation not permitted".
 
-If you use iCloud Photos with **"Optimize Mac Storage"** enabled (`System Settings > Apple ID > iCloud > Photos`), some originals may only exist in iCloud, not on disk yet. This tool skips those photos rather than acting on incomplete data, and will tell you how many were skipped. For full coverage, switch to "Download Originals to this Mac" and let iCloud finish syncing before running Step 1, or use `02_export_and_bake.py --force-download` to fetch missing originals on demand (slower).
+If you use iCloud Photos with **"Optimize Mac Storage"** enabled (`System Settings > Apple ID > iCloud > Photos`), some originals may only exist in iCloud, not on disk yet. Step 1 still scans those (it only needs the database), but Step 2 needs the file: it skips them and lists them in a report rather than acting on incomplete data. For full coverage, switch to "Download Originals to this Mac" and let iCloud finish syncing before running Step 2, or use `02_export_and_bake.py --force-download` to fetch just the missing originals on demand (slower).
+
+Two scope notes:
+- **Hidden photos are skipped** by Step 1.
+- Step 2 exports the **original** pixels. Any crops/filters/retouches you made in Photos are not carried over (only the date/time/location metadata is), and the cleanup step deletes the edited version. If that matters for some photos, handle those by hand.
+- Step 1 relies on the original EXIF date Photos snapshots at import (`ZEXTENDEDATTRIBUTES`), which Photos only started recording in macOS Ventura. For photos imported before that it may be unset, in which case an edited date on those photos is not detectable and they won't be flagged. Sanity-check the dry run against an old photo you know you edited.
 
 ---
 
 ## 🛠️ Installation
 
-This tool requires **Python 3.10+** (to support modern typing syntax used by `osxphotos`) and **ExifTool**.
+This tool requires **Python 3.10+** (tested on 3.14; `osxphotos` needs modern typing syntax) and **ExifTool** (Step 2 only).
 
-1. **Install System Dependencies** (using Homebrew):
+1. **Install System Dependencies** (using Homebrew; add `python` if you don't already have Python 3.10+):
    ```bash
-   brew install exiftool python
+   brew install exiftool
    ```
 
 2. **Set up the Virtual Environment & Dependencies**:
-   Inside the `fix_apple_photos/` directory:
+   Inside this repository's directory:
    ```bash
    python3 -m venv venv
    ./venv/bin/pip install --upgrade pip
@@ -61,17 +66,20 @@ Scan your Photos library and group all flagged files into a `"Mismatched_Metadat
 By default, photos whose displayed date/time is identical to the original and only differ in recorded timezone offset are treated as false positives (not a manual edit) and excluded. Pass `--include-timezone-only` to flag those too.
 
 ### Step 2: Export & EXIF Baking
-Export all photos from `"Mismatched_Metadata"` to the local `export_temp/` directory (including each photo's Live Photo video and RAW pair, if any), generate sidecars, and use `exiftool` to bake the database metadata directly into the image files:
+Export all photos from `"Mismatched_Metadata"` to the local `export_temp/` directory (including each photo's Live Photo video and RAW pair, if any) and bake the database date/time/location into each file with `exiftool`:
 ```bash
 ./venv/bin/python 02_export_and_bake.py
 ```
-If any photos couldn't be exported (not yet downloaded from iCloud, or an export error), they're listed in `export_temp/_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt` — **do not delete those from the `Mismatched_Metadata` album** in the cleanup step below until you've resolved them (re-run with `--force-download` to fetch missing originals from iCloud, slower but complete).
+Re-running is safe: files are overwritten in place rather than duplicated.
+
+If any photo couldn't be exported **or** baked (not yet downloaded from iCloud, an export error, or an `exiftool` error), the script exits non-zero and lists them in `export_temp/_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt` — **do not delete those from the `Mismatched_Metadata` album** in the cleanup step below until you've resolved them (re-run with `--force-download` to fetch missing originals from iCloud, slower but complete). A photo is only counted as done when its metadata was actually written.
 
 ### Step 3: Re-Import Fixed Photos
 Import the baked files back into Photos.app under a new album `"Mismatched_Metadata_Fixed"`:
 ```bash
 ./venv/bin/python 03_reimport_fixed.py
 ```
+Files are imported in batches that never separate a Live Photo's still from its video, so Photos pairs them again. Re-running skips anything already in the album.
 
 ---
 
@@ -87,3 +95,12 @@ Import the baked files back into Photos.app under a new album `"Mismatched_Metad
    ```bash
    rm -rf export_temp/
    ```
+
+---
+
+## 🧪 Tests
+
+The pure decision logic (date/location comparison, export options, Live-Photo-safe batching, re-run dedupe) is unit tested; nothing in the tests touches your library or Photos.app.
+```bash
+./venv/bin/python -m unittest discover -s tests -t .
+```
