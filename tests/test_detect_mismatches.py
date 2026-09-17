@@ -88,6 +88,12 @@ class LocationMismatchTests(unittest.TestCase):
     def test_location_moved_half_a_kilometre_is_a_mismatch(self):
         self.assertTrue(detect.is_location_mismatch(40.005, -3.0, 40.0, -3.0))
 
+    def test_longitude_tolerance_scales_with_latitude(self):
+        # 0.003 deg of longitude is ~333 m at the equator (a move) but only ~167 m at 60 N
+        # (precision noise): the tolerance is a distance, not a raw degree count.
+        self.assertTrue(detect.is_location_mismatch(0.0, 10.003, 0.0, 10.0))
+        self.assertFalse(detect.is_location_mismatch(60.0, 10.003, 60.0, 10.0))
+
 
 if __name__ == "__main__":
     unittest.main()

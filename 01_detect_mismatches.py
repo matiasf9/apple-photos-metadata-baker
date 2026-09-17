@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import sys
+import math
 import argparse
 import osxphotos
 import photoscript
@@ -75,7 +76,8 @@ def original_gps(photo):
 def is_location_mismatch(db_lat, db_lon, exif_lat, exif_lon):
     """
     Compare DB coordinates and original EXIF coordinates.
-    Threshold: 0.0001 degrees (approx 11m).
+    Tolerance: LOCATION_TOLERANCE_DEGREES (~200 m), applied as a distance - the longitude
+    tolerance is widened by 1/cos(latitude) so it covers the same metres at any latitude.
     """
     # Both are None -> No location in either, not a mismatch
     if db_lat is None and db_lon is None and exif_lat is None and exif_lon is None:
@@ -84,7 +86,8 @@ def is_location_mismatch(db_lat, db_lon, exif_lat, exif_lon):
     if (db_lat is None or db_lon is None) != (exif_lat is None or exif_lon is None):
         return True
     # Both are set -> Check difference
-    if abs(db_lat - exif_lat) > LOCATION_TOLERANCE_DEGREES or abs(db_lon - exif_lon) > LOCATION_TOLERANCE_DEGREES:
+    lon_tolerance = LOCATION_TOLERANCE_DEGREES / max(math.cos(math.radians(db_lat)), 0.01)
+    if abs(db_lat - exif_lat) > LOCATION_TOLERANCE_DEGREES or abs(db_lon - exif_lon) > lon_tolerance:
         return True
     return False
 
