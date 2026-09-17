@@ -72,7 +72,9 @@ Export all photos from `"Mismatched_Metadata"` into the local `export_temp/` dir
 ```bash
 ./venv/bin/python 02_export_and_bake.py
 ```
-Per-photo folders are what make this safe: Photos libraries are full of unrelated files that share a name (`IMG_0001.JPG` from several devices), and a flat folder would let one overwrite another. Re-running is also safe: each photo's folder is overwritten in place rather than duplicated.
+Per-photo folders are what make this safe: Photos libraries are full of unrelated files that share a name (`IMG_0001.JPG` from several devices), and a flat folder would let one overwrite another. Re-running is also safe: each photo's folder is rebuilt from scratch rather than duplicated.
+
+Format notes: BMP and GIF images are converted to JPEG on export (exiftool can't write into them); minor exiftool errors such as corrupt MakerNotes in old camera JPEGs are ignored so the date/GPS still gets written. **AVI and MPG videos cannot carry this metadata at all** — they are reported as failures (and their folders removed) so you can decide separately: fix their dates by hand in Google Photos after upload, or remux them to MOV/MP4 first.
 
 If any photo couldn't be exported **or** baked (not yet downloaded from iCloud, an export error, or an `exiftool` error), the script exits non-zero and lists them in `export_temp/_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt` — **do not delete those from the `Mismatched_Metadata` album** in the cleanup step below until you've resolved them (re-run with `--force-download` to fetch missing originals from iCloud, slower but complete). A photo is only counted as done when its metadata was actually written.
 

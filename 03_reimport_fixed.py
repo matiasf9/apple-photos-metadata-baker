@@ -7,17 +7,14 @@ import osxphotos
 import photoscript
 from pipeline_common import REPORT_FILENAME
 
-# Media types osxphotos/Photos can actually export - excludes the Step 2 report (.txt) or
-# any other non-media files that might be left behind in export_temp/.
-MEDIA_EXTENSIONS = {
-    ".jpg", ".jpeg", ".heic", ".heif", ".png", ".tif", ".tiff", ".gif", ".bmp",
-    ".mov", ".mp4", ".m4v", ".avi",
-    ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".raf", ".rw2",
-}
+# Step 2 only ever writes media into the per-photo folders, so anything there is importable
+# except sidecars/reports. A whitelist of "known" media extensions silently dropped real
+# exports (.3gp and .mpg phone videos) on a real library.
+NON_MEDIA_EXTENSIONS = {".xmp", ".json", ".txt", ".aae", ".md"}
 
 
 def _is_media(path):
-    return path.is_file() and not path.name.startswith(".") and path.suffix.lower() in MEDIA_EXTENSIONS
+    return path.is_file() and not path.name.startswith(".") and path.suffix.lower() not in NON_MEDIA_EXTENSIONS
 
 
 def collect_export_groups(export_path):
