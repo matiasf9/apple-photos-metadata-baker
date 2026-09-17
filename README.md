@@ -63,7 +63,7 @@ Scan your Photos library and group all flagged files into a `"Mismatched_Metadat
   ```
   *(Note: You will need to grant Automation Permissions to your terminal or IDE in **System Settings > Privacy & Security > Automation** when Photos.app opens.)*
 
-By default, photos whose displayed date/time is identical to the original and only differ in recorded timezone offset are treated as false positives (not a manual edit) and excluded. Pass `--include-timezone-only` to flag those too.
+By default, two kinds of timezone-only differences are treated as false positives (Photos re-labelling a timezone, not a manual edit) and excluded: photos whose displayed date/time is identical and only the recorded UTC offset differs, and photos whose actual moment is identical but the displayed time differs (typically Photos storing the same instant as +00:00 while the file says e.g. 11:31 −07:00 — baking that would push the artifact into the file). Pass `--include-timezone-only` to flag both anyway. Location changes under ~200 m are treated as precision noise. The scan ends with a per-reason breakdown; use it to sanity-check the run against a few photos you remember editing.
 
 ### Step 2: Export & EXIF Baking
 Export all photos from `"Mismatched_Metadata"` into the local `export_temp/` directory — one folder per photo, named by its Photos UUID, holding the original file plus its Live Photo video and RAW pair if any — and bake the database date/time/location into each file with `exiftool`:
