@@ -22,8 +22,8 @@ You'll also need to grant your terminal (or IDE) **Full Disk Access** in `System
 
 If you use iCloud Photos with **"Optimize Mac Storage"** enabled (`System Settings > Apple ID > iCloud > Photos`), some originals may only exist in iCloud, not on disk yet. Step 1 still scans those (it only needs the database), but Step 2 needs the file: it skips them and lists them in a report rather than acting on incomplete data. For full coverage, switch to "Download Originals to this Mac" and let iCloud finish syncing before running Step 2, or use `02_export_and_bake.py --force-download` to fetch just the missing originals on demand (slower).
 
-Two scope notes:
-- **Hidden photos are skipped** by Step 1.
+Scope notes:
+- **Hidden photos are skipped** by Step 1, and so are items from **iCloud Shared Albums** (they aren't your library originals, and Photos refuses to put them in a regular album).
 - Step 2 exports the **original** pixels. Any crops/filters/retouches you made in Photos are not carried over (only the date/time/location metadata is), and the cleanup step deletes the edited version. If that matters for some photos, handle those by hand.
 - Step 1 compares against the snapshot of the original file's EXIF that Photos keeps in its database (`ZEXTENDEDATTRIBUTES`). The original *date* in that snapshot was only added in macOS Ventura, so for photos imported before that an edited date may not be detectable. If an asset has no snapshot row at all, location changes on it can't be detected either; the scan tells you how many such photos there are. Sanity-check the dry run against an old photo you know you edited, and treat a surprisingly large "location added" count as a sign that those originals simply had no GPS.
 
@@ -62,6 +62,8 @@ Scan your Photos library and group all flagged files into a `"Mismatched_Metadat
   ./venv/bin/python 01_detect_mismatches.py
   ```
   *(Note: You will need to grant Automation Permissions to your terminal or IDE in **System Settings > Privacy & Security > Automation** when Photos.app opens.)*
+
+  The script re-reads the album after every batch and retries individually, because Photos' AppleScript `add` silently drops a whole batch when it dislikes one item. Re-running is safe: photos already in the album are skipped. It exits non-zero and lists any photo Photos still refused.
 
 By default, two kinds of timezone-only differences are treated as false positives (Photos re-labelling a timezone, not a manual edit) and excluded: photos whose displayed date/time is identical and only the recorded UTC offset differs, and photos whose actual moment is identical but the displayed time differs (typically Photos storing the same instant as +00:00 while the file says e.g. 11:31 −07:00 — baking that would push the artifact into the file). Pass `--include-timezone-only` to flag both anyway. Location changes under ~200 m are treated as precision noise. The scan ends with a per-reason breakdown; use it to sanity-check the run against a few photos you remember editing.
 

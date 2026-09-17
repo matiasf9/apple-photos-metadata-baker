@@ -92,6 +92,56 @@ def is_location_mismatch(db_lat, db_lon, exif_lat, exif_lon):
     return False
 
 
+def should_scan(photo):
+    """
+    Skip hidden and trashed photos, and items from iCloud Shared Albums: those aren't the
+    user's own library originals (usually no local file at all), and Photos refuses to add
+    them to a regular album - worse, a single one in an AppleScript `add` batch makes Photos
+    silently drop the whole batch.
+    """
+    return not (photo.hidden or photo.intrash or photo.shared)
+
+
+def add_to_album_verified(uuids, add, members, chunk_size=50, log=print):
+    """
+    Add photos to an album and make sure they actually arrived.
+
+    Photos.app's AppleScript `add` silently drops the entire batch when any item in it can't
+    be added, and photoscript reports success regardless. So: skip what's already there, add
+    in chunks, re-read the album after each chunk, and retry any chunk that didn't fully land
+    one photo at a time so the good ones still get in.
+
+    Args:
+        uuids: photo UUIDs to add
+        add: callable(list_of_uuids) that adds them to the album
+        members: callable() returning the set of UUIDs currently in the album
+        chunk_size: batch size for the AppleScript call
+
+    Returns: list of UUIDs that could not be added even individually.
+    """
+    present = members()
+    todo = [u for u in uuids if u not in present]
+    already = len(uuids) - len(todo)
+    if already:
+        log(f"{already} photo(s) already in the album, adding the remaining {len(todo)}...")
+    not_added = []
+    done = 0
+    for idx in range(0, len(todo), chunk_size):
+        chunk = todo[idx : idx + chunk_size]
+        add(chunk)
+        present = members()
+        missing = [u for u in chunk if u not in present]
+        if missing:
+            log(f"    Photos dropped {len(missing)}/{len(chunk)} of a batch; retrying those one by one...")
+            for u in missing:
+                add([u])
+            present = members()
+            not_added += [u for u in missing if u not in present]
+        done += len(chunk)
+        log(f"Added {done}/{len(todo)} photos to album...")
+    return not_added
+
+
 def main():
     parser = argparse.ArgumentParser(description="Detect metadata mismatches in Apple Photos library.")
     parser.add_argument("--dry-run", action="store_true", help="Only scan and report mismatches, do not tag or modify albums.")
@@ -124,7 +174,10 @@ def main():
     # Everything we compare against comes from the Photos database itself (the original EXIF
     # values Photos snapshotted at import), so photos whose originals aren't downloaded from
     # iCloud can still be scanned. Step 2 is where the file on disk matters.
-    photos_to_scan = [p for p in photos_all if not (p.hidden or p.intrash)]
+    photos_to_scan = [p for p in photos_all if should_scan(p)]
+    shared_count = sum(1 for p in photos_all if p.shared and not (p.hidden or p.intrash))
+    if shared_count:
+        print(f"Note: {shared_count} iCloud Shared Album item(s) skipped - not your library originals, and Photos can't put them in a regular album.")
     not_downloaded_count = sum(1 for p in photos_to_scan if not p.path)
     if not_downloaded_count:
         print(
@@ -247,25 +300,22 @@ def main():
             print("Created new album 'Mismatched_Metadata'.")
 
         print("Adding mismatched photos to the album...")
-        # photoscript expects Photo objects by UUID
-        ps_photos = []
-        for p in mismatches:
-            try:
-                ps_photo = photoscript.Photo(p.uuid)
-                ps_photos.append(ps_photo)
-            except Exception as ex:
-                print(f"Warning: Could not reference photo {p.filename} (UUID: {p.uuid}): {ex}")
-
-        # Add them in chunks to avoid AppleScript timeout/limitations
-        chunk_size = 50
-        for idx in range(0, len(ps_photos), chunk_size):
-            chunk = ps_photos[idx : idx + chunk_size]
-            album.add(chunk)
-            print(f"Added {idx + len(chunk)}/{len(ps_photos)} photos to album...")
-
-        print(f"Successfully tagged {len(ps_photos)} photos in Photos.app album 'Mismatched_Metadata'.")
+        by_uuid = {p.uuid: p for p in mismatches}
+        not_added = add_to_album_verified(
+            list(by_uuid),
+            add=lambda uuids: album.add([photoscript.Photo(u) for u in uuids]),
+            members=lambda: {p.uuid for p in album.photos()},
+        )
     except Exception as e:
         print(f"Error communicating with Photos.app: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    tagged = len(mismatches) - len(not_added)
+    print(f"Tagged {tagged}/{len(mismatches)} photos in Photos.app album 'Mismatched_Metadata'.")
+    if not_added:
+        print(f"\nERROR: Photos refused to add {len(not_added)} photo(s) to the album even individually:", file=sys.stderr)
+        for u in not_added:
+            print(f"  {by_uuid[u].original_filename} (UUID: {u})", file=sys.stderr)
         sys.exit(1)
 
 if __name__ == "__main__":
