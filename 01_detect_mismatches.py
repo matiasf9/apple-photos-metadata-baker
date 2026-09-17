@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import sys
+import math
 import argparse
 import osxphotos
 import photoscript
@@ -10,8 +11,10 @@ NO_LOCATION_SENTINEL = -180.0
 # Minimum change in the displayed date/time to count as a manual edit.
 DATE_THRESHOLD_SECONDS = 60
 
-# Coordinate difference tolerance in degrees (~11 m).
-LOCATION_TOLERANCE_DEGREES = 0.0001
+# Coordinate difference tolerance in degrees (~200 m). Photos' stored location routinely sits
+# up to ~130 m from the file's GPS through rounding/precision alone; a deliberate move is
+# hundreds of metres or more.
+LOCATION_TOLERANCE_DEGREES = 0.002
 
 
 def classify_date_change(app_date, exif_date, threshold_seconds=DATE_THRESHOLD_SECONDS):
@@ -20,20 +23,26 @@ def classify_date_change(app_date, exif_date, threshold_seconds=DATE_THRESHOLD_S
     Photos recorded at import (exif_date).
 
     Returns:
-        "mismatch" - the displayed date/time itself moved by more than the threshold
-        "tz_only"  - the displayed date/time is identical and only the recorded UTC offset
-                     differs (Photos assigned a different timezone interpretation than the
-                     original EXIF). Usually not a manual edit.
-        None       - no meaningful change, or either date is unknown
+        "mismatch"     - both the displayed date/time and the actual moment moved: a real edit
+        "tz_only"      - the displayed date/time is identical and only the recorded UTC offset
+                         differs (Photos assigned a different timezone interpretation than the
+                         original EXIF). Usually not a manual edit.
+        "same_instant" - the actual moment is identical and only the *displayed* time differs
+                         because Photos re-labelled the timezone (typically a +00:00 fallback:
+                         file says 11:31 -07:00, Photos shows 18:31 +00:00). Not a manual edit,
+                         and baking it would push the artifact into the file.
+        None           - no meaningful change, or either date is unknown
     """
     if not app_date or not exif_date:
         return None
-    # Wall-clock delta ignores tzinfo entirely, so it isolates cases where the *displayed*
-    # date/time is identical and only the recorded UTC offset differs.
+    # Wall-clock delta ignores tzinfo entirely (what the user sees); absolute delta compares
+    # the actual moments. A manual edit moves both.
     wall_delta = abs((app_date.replace(tzinfo=None) - exif_date.replace(tzinfo=None)).total_seconds())
-    if wall_delta > threshold_seconds:
-        return "mismatch"
     absolute_delta = abs((app_date - exif_date).total_seconds())
+    if wall_delta > threshold_seconds and absolute_delta > threshold_seconds:
+        return "mismatch"
+    if wall_delta > threshold_seconds:
+        return "same_instant"
     if absolute_delta > threshold_seconds:
         return "tz_only"
     return None
@@ -67,7 +76,8 @@ def original_gps(photo):
 def is_location_mismatch(db_lat, db_lon, exif_lat, exif_lon):
     """
     Compare DB coordinates and original EXIF coordinates.
-    Threshold: 0.0001 degrees (approx 11m).
+    Tolerance: LOCATION_TOLERANCE_DEGREES (~200 m), applied as a distance - the longitude
+    tolerance is widened by 1/cos(latitude) so it covers the same metres at any latitude.
     """
     # Both are None -> No location in either, not a mismatch
     if db_lat is None and db_lon is None and exif_lat is None and exif_lon is None:
@@ -76,7 +86,8 @@ def is_location_mismatch(db_lat, db_lon, exif_lat, exif_lon):
     if (db_lat is None or db_lon is None) != (exif_lat is None or exif_lon is None):
         return True
     # Both are set -> Check difference
-    if abs(db_lat - exif_lat) > LOCATION_TOLERANCE_DEGREES or abs(db_lon - exif_lon) > LOCATION_TOLERANCE_DEGREES:
+    lon_tolerance = LOCATION_TOLERANCE_DEGREES / max(math.cos(math.radians(db_lat)), 0.01)
+    if abs(db_lat - exif_lat) > LOCATION_TOLERANCE_DEGREES or abs(db_lon - exif_lon) > lon_tolerance:
         return True
     return False
 
@@ -89,9 +100,10 @@ def main():
         "--include-timezone-only",
         action="store_true",
         help=(
-            "Also flag photos where the displayed date/time is identical and only the recorded "
-            "timezone offset differs. These are usually not manual edits (Photos assigned a different "
-            "timezone interpretation than the original EXIF), so they're excluded by default."
+            "Also flag photos where only the timezone interpretation changed: either the displayed "
+            "date/time is identical and just the recorded UTC offset differs, or the actual moment is "
+            "identical and only the displayed time differs (e.g. Photos fell back to +00:00). These are "
+            "not manual edits, so they're excluded by default."
         ),
     )
     args = parser.parse_args()
@@ -126,8 +138,9 @@ def main():
     mismatches = []
     scan_errors = 0
     tz_only_count = 0
+    same_instant_count = 0
     unknown_original_gps = 0
-    reason_counts = {"date changed": 0, "timezone only": 0, "location added": 0, "location removed": 0, "location moved": 0}
+    reason_counts = {"date changed": 0, "timezone only": 0, "same instant": 0, "location added": 0, "location removed": 0, "location moved": 0}
 
     for i, photo in enumerate(photos_to_scan):
         try:
@@ -137,8 +150,11 @@ def main():
             app_date = photo.date
             exif_date = photo.date_original
             date_change = classify_date_change(app_date, exif_date)
-            if date_change == "tz_only":
-                tz_only_count += 1
+            if date_change in ("tz_only", "same_instant"):
+                if date_change == "tz_only":
+                    tz_only_count += 1
+                else:
+                    same_instant_count += 1
                 if not args.include_timezone_only:
                     date_change = None
 
@@ -162,6 +178,9 @@ def main():
                     if date_change == "tz_only":
                         reason_counts["timezone only"] += 1
                         reason.append(f"Timezone-only offset change: {delta:.0f}s ({app_date} vs {exif_date})")
+                    elif date_change == "same_instant":
+                        reason_counts["same instant"] += 1
+                        reason.append(f"Same moment, timezone re-labelled: ({app_date} vs {exif_date})")
                     else:
                         reason_counts["date changed"] += 1
                         reason.append(f"Date delta: {delta:.0f}s ({app_date} vs {exif_date})")
@@ -186,11 +205,12 @@ def main():
     if scan_errors:
         print(f"\nWarning: {scan_errors} photo(s) could not be compared and were skipped (see warnings above).", file=sys.stderr)
 
-    if tz_only_count and not args.include_timezone_only:
+    if (tz_only_count or same_instant_count) and not args.include_timezone_only:
         print(
-            f"\nNote: {tz_only_count} photo(s) had identical displayed date/time and only differed in "
-            "recorded timezone offset - excluded as likely not manual edits. Re-run with "
-            "--include-timezone-only to flag these too."
+            f"\nNote: {tz_only_count} photo(s) had identical displayed date/time with a different recorded "
+            f"timezone offset, and {same_instant_count} photo(s) were the identical moment shown with a "
+            "different timezone label (typically Photos falling back to +00:00) - both excluded as not "
+            "manual edits. Re-run with --include-timezone-only to flag them too."
         )
 
     if unknown_original_gps:
