@@ -8,10 +8,12 @@ from osxphotos.exiftool import get_exiftool_path
 from pipeline_common import REPORT_FILENAME
 
 
-def build_export_options(force_download, timeout):
+def build_export_options(force_download, timeout, edited=False):
     """
-    Export the original file (plus Live Photo video and RAW pair) and have osxphotos bake the
-    database metadata straight into it with exiftool. osxphotos writes the adjusted date/time,
+    Export the photo's file (plus Live Photo video and RAW pair) and have osxphotos bake the
+    database metadata straight into it with exiftool. `edited` selects the edited rendition
+    Photos rendered (crops, filters, retouches, trims) instead of the untouched original, so
+    a photo the user edited reaches Google Photos with its edits *and* the fixed metadata. osxphotos writes the adjusted date/time,
     UTC offset and GPS to the tags consumers actually read (EXIF:DateTimeOriginal,
     EXIF:OffsetTimeOriginal, EXIF:GPSLatitude/Longitude(+Ref), and QuickTime:CreateDate /
     GPSCoordinates for videos), so no sidecar round-trip is needed.
@@ -24,7 +26,7 @@ def build_export_options(force_download, timeout):
     """
     return ExportOptions(
         exiftool=True,
-        edited=False,
+        edited=edited,
         live_photo=True,
         raw_photo=True,
         overwrite=True,
@@ -43,6 +45,21 @@ def export_destination(export_root, photo):
     Photo's still + video (and RAW pair) together.
     """
     return export_root / photo.uuid
+
+
+def file_to_export(photo):
+    """
+    Which rendition Step 2 exports for this photo and where it lives on disk.
+
+    Returns ("original" | "edited", path-or-None). None means the file isn't downloaded
+    locally (iCloud "Optimize Mac Storage", or an edit Photos hasn't rendered locally), so a
+    plain filesystem export can't work and the photo must be skipped or force-downloaded.
+    """
+    if photo.hasadjustments:
+        return ("edited", photo.path_edited or None)
+    if photo.ismissing:
+        return ("original", None)
+    return ("original", photo.path or None)
 
 
 def _format_error_entry(entry):
@@ -111,24 +128,27 @@ def main():
         print(f"No photos found in album '{args.album}'. Has Step 1 been run?")
         sys.exit(0)
 
-    options = build_export_options(force_download=args.force_download, timeout=args.download_timeout)
-
     print(f"Exporting {len(photos)} photos to {export_path} and baking metadata with exiftool...")
     skipped_missing = []
     failed = []  # (photo, [problem, ...])
     exported_count = 0
+    edited_count = 0
     for idx, photo in enumerate(photos):
-        # If the original hasn't been downloaded from iCloud yet (e.g. "Optimize Mac
-        # Storage" evicted it), photo.path is None and a direct filesystem export will
-        # just fail. Skip it explicitly (or force a download) rather than losing it silently.
-        if photo.ismissing or not photo.path:
+        rendition, local_path = file_to_export(photo)
+        # If the file hasn't been downloaded from iCloud yet (e.g. "Optimize Mac Storage"
+        # evicted it, or Photos hasn't rendered the edit locally), a direct filesystem export
+        # will just fail. Skip it explicitly (or force a download) rather than losing it silently.
+        if not local_path:
             if not args.force_download:
-                print(f"[{idx+1}/{len(photos)}] SKIPPING {photo.filename}: not downloaded locally from iCloud (use --force-download to fetch it).", file=sys.stderr)
+                print(f"[{idx+1}/{len(photos)}] SKIPPING {photo.original_filename}: {rendition} not downloaded locally from iCloud (use --force-download to fetch it).", file=sys.stderr)
                 skipped_missing.append(photo)
                 continue
-            print(f"[{idx+1}/{len(photos)}] {photo.filename} not downloaded locally; asking Photos.app to fetch the original from iCloud...")
+            print(f"[{idx+1}/{len(photos)}] {photo.original_filename}: {rendition} not downloaded locally; asking Photos.app to fetch it from iCloud...")
 
-        print(f"[{idx+1}/{len(photos)}] Exporting + baking {photo.filename}...")
+        if rendition == "edited":
+            edited_count += 1
+        options = build_export_options(force_download=args.force_download, timeout=args.download_timeout, edited=(rendition == "edited"))
+        print(f"[{idx+1}/{len(photos)}] Exporting + baking {photo.original_filename} ({rendition})...")
         try:
             dest = export_destination(export_path, photo)
             dest.mkdir(exist_ok=True)
@@ -172,6 +192,8 @@ def main():
         print(f"Details written to: {report_path}", file=sys.stderr)
 
     print(f"\n{exported_count}/{len(photos)} photo(s) exported and baked into per-photo folders under: {export_path}")
+    if edited_count:
+        print(f"{edited_count} of them had edits in Photos and were exported as their edited rendition (filename suffixed _edited).")
     if skipped_missing or failed:
         print(
             f"IMPORTANT: {len(skipped_missing) + len(failed)} photo(s) were NOT baked - see the report above. "

@@ -31,6 +31,12 @@ class BuildExportOptionsTests(unittest.TestCase):
         self.assertFalse(options.use_photos_export)
         self.assertEqual(options.timeout, 45)
 
+    def test_edited_rendition_can_be_requested_per_photo(self):
+        # A photo with crops/filters in Photos should reach Google with those edits, so its
+        # export is the edited rendition rather than the untouched original.
+        self.assertTrue(bake.build_export_options(force_download=False, timeout=120, edited=True).edited)
+        self.assertFalse(bake.build_export_options(force_download=False, timeout=120).edited)
+
     def test_without_force_download_nothing_is_fetched(self):
         options = bake.build_export_options(force_download=False, timeout=120)
         self.assertFalse(options.download_missing)
@@ -79,6 +85,28 @@ class ExportDestinationTests(unittest.TestCase):
         photo = SimpleNamespace(uuid="AAAA-1", original_filename="IMG_0001.JPG")
         dest = bake.export_destination(Path("/e"), photo)
         self.assertEqual(dest.parent, Path("/e"))
+
+
+class FileToExportTests(unittest.TestCase):
+    def photo(self, **kw):
+        base = dict(hasadjustments=False, ismissing=False, path="/lib/IMG_1.JPG", path_edited=None)
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    def test_unedited_photo_exports_its_original(self):
+        self.assertEqual(bake.file_to_export(self.photo()), ("original", "/lib/IMG_1.JPG"))
+
+    def test_edited_photo_exports_its_edited_rendition(self):
+        photo = self.photo(hasadjustments=True, path_edited="/lib/IMG_1_1_201_a.jpeg")
+        self.assertEqual(bake.file_to_export(photo), ("edited", "/lib/IMG_1_1_201_a.jpeg"))
+
+    def test_missing_original_is_reported_as_not_on_disk(self):
+        self.assertEqual(bake.file_to_export(self.photo(path=None)), ("original", None))
+        self.assertEqual(bake.file_to_export(self.photo(ismissing=True)), ("original", None))
+
+    def test_edited_photo_without_a_local_rendition_is_reported_as_not_on_disk(self):
+        photo = self.photo(hasadjustments=True, path_edited=None)
+        self.assertEqual(bake.file_to_export(photo), ("edited", None))
 
 
 if __name__ == "__main__":

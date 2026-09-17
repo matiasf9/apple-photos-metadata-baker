@@ -24,7 +24,7 @@ If you use iCloud Photos with **"Optimize Mac Storage"** enabled (`System Settin
 
 Scope notes:
 - **Hidden photos are skipped** by Step 1, and so are items from **iCloud Shared Albums** (they aren't your library originals, and Photos refuses to put them in a regular album).
-- Step 2 exports the **original** pixels. Any crops/filters/retouches you made in Photos are not carried over (only the date/time/location metadata is), and the cleanup step deletes the edited version. If that matters for some photos, handle those by hand.
+- Photos you edited in Photos (crop, filter, retouch, trim) are exported as their **edited rendition** (filename suffixed `_edited`), so the edit and the fixed metadata both reach Google Photos. Everything else is exported as the untouched original.
 - Step 1 compares against the snapshot of the original file's EXIF that Photos keeps in its database (`ZEXTENDEDATTRIBUTES`). The original *date* in that snapshot was only added in macOS Ventura, so for photos imported before that an edited date may not be detectable. If an asset has no snapshot row at all, location changes on it can't be detected either; the scan tells you how many such photos there are. Sanity-check the dry run against an old photo you know you edited, and treat a surprisingly large "location added" count as a sign that those originals simply had no GPS.
 
 ---
