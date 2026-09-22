@@ -16,9 +16,15 @@ class NeedsRemuxTests(unittest.TestCase):
         self.assertTrue(remux.needs_remux(self.video("MVI_1.AVI")))
         self.assertTrue(remux.needs_remux(self.video("clip.mpg")))
 
-    def test_mov_mp4_and_3gp_can_be_tagged_in_place(self):
-        for name in ("a.mov", "a.MP4", "a.3gp", "a.m4v"):
+    def test_mov_mp4_and_m4v_can_be_tagged_in_place(self):
+        for name in ("a.mov", "a.MP4", "a.m4v"):
             self.assertFalse(remux.needs_remux(self.video(name)), name)
+
+    def test_3gp_needs_remuxing_because_photos_refuses_to_import_it(self):
+        # exiftool can write 3GP, but Photos.app rejects H.263/AMR 3GP files on import
+        # ("Cannot Import Item - Unknown error"), even untouched originals it once held.
+        self.assertTrue(remux.needs_remux(self.video("clip.3gp")))
+        self.assertTrue(remux.needs_remux(self.video("clip.3G2")))
 
     def test_images_are_never_remuxed(self):
         self.assertFalse(remux.needs_remux(self.video("x.bmp", ismovie=False)))

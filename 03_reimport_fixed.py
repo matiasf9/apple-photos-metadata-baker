@@ -51,14 +51,21 @@ def chunk_groups(groups, chunk_size):
     return chunks
 
 
+def _key(name):
+    """Filename comparison key. Photos stores imported filenames in NFD (decomposed accents)
+    while the export on disk is NFC, and case can differ; without normalizing, every accented
+    filename looked "not yet imported" on a re-run and got imported twice."""
+    return unicodedata.normalize("NFC", Path(name).name).lower()
+
+
 def already_imported_keys(photos):
     """
-    Identity of assets already in the target album, as (lowercase original filename, original
-    file size). Filename alone is not enough: unrelated photos often share a name like
-    IMG_0001.JPG, and size makes an accidental match effectively impossible.
+    Identity of assets already in the target album, as (normalized lowercase original
+    filename, original file size). Filename alone is not enough: unrelated photos often share
+    a name like IMG_0001.JPG, and size makes an accidental match effectively impossible.
     """
     return {
-        (p.original_filename.lower(), p.original_filesize)
+        (_key(p.original_filename), p.original_filesize)
         for p in photos
         if p.original_filename
     }
@@ -70,25 +77,21 @@ def group_already_imported(files, already_imported, size_of=os.path.getsize):
     album. Matching on any file (rather than all) is deliberate: Photos folds a Live Photo's
     video and a RAW pair into the still's asset, so only the still shows up with a filename.
     """
-    return any((Path(f).name.lower(), size_of(f)) in already_imported for f in files)
+    return any((_key(f), size_of(f)) in already_imported for f in files)
 
 
-def _key(name):
-    """Filename comparison key: Photos may hand back NFC where the disk has NFD, and case
-    can differ."""
-    return unicodedata.normalize("NFC", Path(name).name).lower()
-
-
-def import_verified(groups, import_batch, chunk_size=20, sleep=time.sleep, log=print, retry_pause=10):
+def import_verified(groups, import_batch, chunk_size=20, sleep=time.sleep, log=print, retry_pauses=(10, 30, 60, 120), batch_pause=1):
     """
     Import photo folders and make sure each one actually arrived.
 
     Photos.app's AppleScript `import` reports what it imported as its return value and
     otherwise fails quietly: a batch it dislikes comes back empty ("Cannot Import N Items -
-    Unknown error" in the UI) and photoscript never raises. So every batch is checked against
-    the returned filenames; groups that didn't land are retried one at a time after a pause
-    (Photos needs a breather after a rejected batch), and whatever it still refuses is
-    returned instead of being reported as success.
+    Unknown error" in the UI) and photoscript never raises. On a real library ~9% of batches
+    came back empty while Photos was busy (iCloud upload, analysis of the new items) and the
+    same files imported fine once it was idle. So batches are paced, every batch is checked
+    against the returned filenames, groups that didn't land are retried one at a time with
+    escalating pauses, and whatever Photos still refuses is returned instead of being
+    reported as success.
 
     A group counts as imported when any of its files comes back: Photos folds a Live Photo's
     .mov (and a RAW pair) into the still's asset and never lists them separately.
@@ -109,14 +112,22 @@ def import_verified(groups, import_batch, chunk_size=20, sleep=time.sleep, log=p
         returned = {_key(n) for n in import_batch(chunk)}
         missing = [g for g in chunk_groups_ if not landed(g, returned)]
         if missing:
-            log(f"    Photos rejected {len(missing)}/{len(chunk_groups_)} photo(s) in a batch; pausing {retry_pause}s and retrying them one by one...")
-            sleep(retry_pause)
+            log(f"    Photos rejected {len(missing)}/{len(chunk_groups_)} photo(s) in a batch; retrying them one by one with pauses...")
+        for pause in retry_pauses:
+            if not missing:
+                break
+            sleep(pause)
+            still = []
             for group in missing:
                 returned = {_key(n) for n in import_batch(group)}
                 if not landed(group, returned):
-                    not_imported.append(group)
+                    still.append(group)
+            missing = still
+        not_imported += missing
         done += len(chunk)
         log(f"Imported {done - sum(len(g) for g in not_imported)}/{sum(len(g) for g in groups)} files...")
+        if batch_pause:
+            sleep(batch_pause)
     return not_imported
 
 

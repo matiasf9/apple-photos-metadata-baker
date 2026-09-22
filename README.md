@@ -74,17 +74,17 @@ Export all photos from `"Mismatched_Metadata"` into the local `export_temp/` dir
 ```
 Per-photo folders are what make this safe: Photos libraries are full of unrelated files that share a name (`IMG_0001.JPG` from several devices), and a flat folder would let one overwrite another. Re-running is also safe: each photo's folder is rebuilt from scratch rather than duplicated.
 
-Format notes: BMP and GIF images are converted to JPEG on export (exiftool can't write into them); minor exiftool errors such as corrupt MakerNotes in old camera JPEGs are ignored so the date/GPS still gets written. **AVI and MPG videos cannot carry this metadata at all** — they are reported as failures (and their folders removed); Step 2b handles them.
+Format notes: BMP and GIF images are converted to JPEG on export (exiftool can't write into them); minor exiftool errors such as corrupt MakerNotes in old camera JPEGs are ignored so the date/GPS still gets written. **AVI and MPG videos cannot carry this metadata at all** — they are reported as failures (and their folders removed); Step 2b handles them, along with `.3gp` clips Photos can't re-import.
 
 If any photo couldn't be exported **or** baked (not yet downloaded from iCloud, an export error, or an `exiftool` error), the script exits non-zero and lists them in `export_temp/_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt` — **do not delete those from the `Mismatched_Metadata` album** in the cleanup step below until you've resolved them (re-run with `--force-download` to fetch missing originals from iCloud, slower but complete). A photo is only counted as done when its metadata was actually written.
 
-### Step 2b (only if Step 2 reported AVI/MPG videos): Remux & Bake
-Old camera/phone videos in AVI or MPEG-1 containers can't hold a creation date or GPS in any form. This step remuxes each one into a QuickTime `.mov` — stream copy (no quality loss) when the codecs are QuickTime-compatible (MJPEG, DV, H.264 with PCM/AAC audio), otherwise re-encoded to H.264/AAC — writes the same date/offset/GPS tags Step 2 writes for videos, puts the result in the photo's `export_temp/<uuid>/` folder, and removes the entry from Step 2's report:
+### Step 2b (only if the album has AVI/MPG/3GP videos): Remux & Bake
+Old camera/phone videos in AVI or MPEG-1 containers can't hold a creation date or GPS in any form, and Photos refuses to re-import H.263/AMR `.3gp` clips at all (even its own untouched originals). This step remuxes each one into a QuickTime `.mov` — stream copy (no quality loss) when the codecs are QuickTime-compatible (MJPEG, DV, H.264 with PCM/AAC audio), otherwise re-encoded to H.264/AAC — writes the same date/offset/GPS tags Step 2 writes for videos, puts the result in the photo's `export_temp/<uuid>/` folder, and removes the entry from Step 2's report:
 ```bash
 brew install ffmpeg
 ./venv/bin/python 02b_remux_unbakeable_videos.py
 ```
-Photos will re-import these as `.mov`; the original AVI/MPG stays in `Mismatched_Metadata` until you do the cleanup step. Anything it still can't handle stays in the report.
+Photos will re-import these as `.mov`; the original AVI/MPG/3GP stays in `Mismatched_Metadata` until you do the cleanup step. Anything it still can't handle stays in the report.
 
 ### Verify before Step 3
 Reads every exported file back with `exiftool` and compares its baked date, UTC offset and GPS (UTC creation date and GPS for videos) to what Photos shows for that photo, independently of the code that wrote them. Exits non-zero on any mismatch, layout problem, or album photo without an export folder:

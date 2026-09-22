@@ -4,10 +4,13 @@ Step 2b (only needed if Step 2 reported "metadata cannot be written into this fi
 
 Some video containers - AVI and MPEG-1/2 program streams from 2000s cameras and phones -
 can't carry a creation date or GPS in any form exiftool can write, so Step 2 has to give up
-on them. This step remuxes each such video into a QuickTime .mov (stream copy when the
-codecs allow it, otherwise re-encoded to H.264/AAC), writes the same date/UTC-offset/GPS tags
-Step 2 writes for videos via osxphotos' ExifWriter, and drops the result into the photo's
-export_temp/<uuid>/ folder so Step 3 imports it like any other baked file.
+on them. 3GP phone clips are the other case: exiftool can tag them, but Photos.app refuses
+to import H.263/AMR 3GP files at all ("Cannot Import Item - Unknown error"), even the
+untouched originals it once held. This step remuxes each such video into a QuickTime .mov
+(stream copy when the codecs allow it, otherwise re-encoded to H.264/AAC), writes the same
+date/UTC-offset/GPS tags Step 2 writes for videos via osxphotos' ExifWriter, and drops the
+result into the photo's export_temp/<uuid>/ folder so Step 3 imports it like any other
+baked file.
 """
 import sys
 import json
@@ -28,14 +31,18 @@ from pipeline_common import (REPORT_FILENAME, export_destination, file_to_export
 MOV_SAFE_VIDEO = {"mjpeg", "dvvideo", "h264", "hevc", "prores"}
 MOV_SAFE_AUDIO = {"aac", "alac", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_u8", "pcm_s8"}
 
+# Containers Photos.app refuses to import (verified with untouched originals from the library).
+PHOTOS_WONT_IMPORT = {".3gp", ".3g2"}
+
 
 def needs_remux(photo):
-    """A video whose exported file (original or rendered edit) exiftool can't write into."""
+    """A video whose exported file (original or rendered edit) exiftool can't write into, or
+    that Photos won't take back on import."""
     if not photo.ismovie:
         return False
     _, local_path = file_to_export(photo)
     suffix = Path(local_path or photo.original_filename).suffix
-    return not exiftool_can_write(suffix)
+    return not exiftool_can_write(suffix) or suffix.lower() in PHOTOS_WONT_IMPORT
 
 
 @dataclass(frozen=True)
@@ -128,12 +135,12 @@ def main():
         print(f"Error: {export_path} does not exist. Run Step 2 first.", file=sys.stderr)
         sys.exit(1)
 
-    print(f"Loading Apple Photos database to find videos in album '{args.album}' that Step 2 could not bake...")
+    print(f"Loading Apple Photos database to find videos in album '{args.album}' that Step 2 could not bake or Photos can't re-import...")
     photosdb = load_photosdb()
 
     videos = [p for p in photosdb.photos(albums=[args.album]) if needs_remux(p)]
     if not videos:
-        print("No AVI/MPG videos to remux. Nothing to do!")
+        print("No AVI/MPG/3GP videos to remux. Nothing to do!")
         return
 
     print(f"Remuxing {len(videos)} video(s) to .mov and baking metadata...")
