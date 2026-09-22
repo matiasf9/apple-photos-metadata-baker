@@ -22,6 +22,9 @@ import osxphotos
 from pipeline_common import REPORT_FILENAME
 
 VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".3gp", ".3g2", ".avi", ".mpg", ".mpeg", ".mts", ".m2ts"}
+# RAW companions Step 2 exports next to the JPEG (raw_photo=True). Photos treats the JPEG as
+# the primary of a RAW+JPEG pair, so that's the file whose tags are checked.
+RAW_SUFFIXES = {".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".raf", ".rw2", ".pef", ".srw", ".x3f"}
 NON_MEDIA_SUFFIXES = {".xmp", ".json", ".txt", ".aae", ".md"}
 DATE_TOLERANCE_SECONDS = 1
 GPS_TOLERANCE_DEGREES = 1e-4
@@ -83,10 +86,14 @@ def compare(photo, tags):
 
 def main_file(files, is_video):
     """The file carrying the metadata: the video for a video asset, otherwise the still (a
-    Live Photo folder also holds a .mov). None if the folder doesn't hold exactly one."""
-    def is_vid(f):
-        return Path(f).suffix.lower() in VIDEO_SUFFIXES
-    candidates = [f for f in files if is_vid(f) == is_video]
+    Live Photo folder also holds a .mov, a RAW+JPEG pair also holds the RAW). None if the
+    folder doesn't hold exactly one such file."""
+    def suffix(f):
+        return Path(f).suffix.lower()
+    candidates = [f for f in files if (suffix(f) in VIDEO_SUFFIXES) == is_video]
+    if not is_video:
+        non_raw = [f for f in candidates if suffix(f) not in RAW_SUFFIXES]
+        candidates = non_raw or candidates  # RAW-only original: the RAW is the main file
     return candidates[0] if len(candidates) == 1 else None
 
 
@@ -164,9 +171,14 @@ def main():
         print(f"Per-file rows written to {args.csv}")
 
     ok = len(targets) - len(mismatches)
-    print(f"\nRESULT: {ok} OK, {len(mismatches)} mismatched, {len(layout_problems)} layout problem(s), {len(unexported)} album photo(s) without an export folder")
-    for uuid, name, why in (mismatches + layout_problems)[:30]:
+    print(f"\nRESULT: {ok} OK, {len(mismatches)} mismatched, {len(layout_problems)} layout problem(s), {len(unexported)} album photo(s) without an export folder, {len(unknown)} folder(s) not in the album")
+    findings = mismatches + layout_problems
+    findings += [(u, photos[u].original_filename, "album photo has no export folder") for u in sorted(unexported)]
+    findings += [(u, "?", "export folder for a photo that is not in the album") for u in sorted(unknown)]
+    for uuid, name, why in findings[:40]:
         print(f"  {name} ({uuid}): {why}")
+    if len(findings) > 40:
+        print(f"  ... and {len(findings) - 40} more (use --csv for the full list)")
     if mismatches or layout_problems or unexported or unknown:
         sys.exit(1)
     print("Every exported file carries the date/offset/location Photos shows. Safe to run Step 3.")

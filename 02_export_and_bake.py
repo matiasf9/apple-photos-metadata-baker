@@ -2,10 +2,9 @@
 import sys
 import argparse
 from pathlib import Path
-import osxphotos
 from osxphotos import ExportOptions, PhotoExporter
-from osxphotos.exiftool import get_exiftool_path
-from pipeline_common import REPORT_FILENAME, export_destination, file_to_export, clear_export_folder
+from pipeline_common import (REPORT_FILENAME, export_destination, file_to_export, clear_export_folder,
+                             format_report, require_exiftool, load_photosdb, add_export_arguments)
 
 
 # Image formats exiftool can't write date/GPS into; osxphotos converts them to JPEG on export
@@ -84,40 +83,16 @@ def main():
     default_export_dir = Path(__file__).parent / "export_temp"
 
     parser = argparse.ArgumentParser(description="Export mismatched photos and bake metadata using exiftool.")
-    parser.add_argument("--album", type=str, default="Mismatched_Metadata", help="Name of the Photos album to export from.")
-    parser.add_argument("--export-dir", type=str, default=str(default_export_dir), help="Directory to export photos to.")
-    parser.add_argument(
-        "--force-download",
-        action="store_true",
-        help=(
-            "For photos not yet downloaded from iCloud (e.g. 'Optimize Mac Storage' is on), "
-            "ask Photos.app to download the original before exporting instead of skipping it. "
-            "Slower (uses AppleScript per missing photo) and can stall if iCloud is slow/offline."
-        ),
-    )
-    parser.add_argument(
-        "--download-timeout",
-        type=int,
-        default=120,
-        help="Timeout in seconds to wait for each iCloud download when --force-download is used.",
-    )
+    add_export_arguments(parser, default_export_dir)
     args = parser.parse_args()
 
-    try:
-        get_exiftool_path()
-    except FileNotFoundError:
-        print("Error: exiftool is not installed or not in PATH (brew install exiftool).", file=sys.stderr)
-        sys.exit(1)
+    require_exiftool()
 
     export_path = Path(args.export_dir).resolve()
     export_path.mkdir(parents=True, exist_ok=True)
 
     print(f"Loading Apple Photos database to export from album '{args.album}'...")
-    try:
-        photosdb = osxphotos.PhotosDB()
-    except Exception as e:
-        print(f"Error loading Photos database: {e}", file=sys.stderr)
-        sys.exit(1)
+    photosdb = load_photosdb()
 
     photos = photosdb.photos(albums=[args.album])
     if not photos:
@@ -183,19 +158,7 @@ def main():
 
     if skipped_missing or failed:
         print(f"\nWarning: {len(skipped_missing)} photo(s) skipped (not downloaded locally) and {len(failed)} photo(s) failed to export/bake.", file=sys.stderr)
-        with open(report_path, "w") as f:
-            f.write("These photos from the source album were NOT successfully exported/baked.\n")
-            f.write(f"Do not delete them from the '{args.album}' album until resolved,\n")
-            f.write("or you will lose their manually-edited metadata permanently.\n")
-            f.write("Their export folders were removed so Step 3 won't re-import un-baked files.\n\n")
-            f.write("Skipped (not downloaded from iCloud):\n")
-            for p in skipped_missing:
-                f.write(f"  {p.filename} (UUID: {p.uuid})\n")
-            f.write("\nFailed during export/bake:\n")
-            for p, problems in failed:
-                f.write(f"  {p.filename} (UUID: {p.uuid})\n")
-                for problem in problems:
-                    f.write(f"      {problem}\n")
+        report_path.write_text(format_report(args.album, skipped_missing, failed))
         print(f"Details written to: {report_path}", file=sys.stderr)
 
     print(f"\n{exported_count}/{len(photos)} photo(s) exported and baked into per-photo folders under: {export_path}")

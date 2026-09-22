@@ -63,6 +63,15 @@ class MainFileTests(unittest.TestCase):
     def test_video_is_the_main_file_of_a_video_folder(self):
         self.assertEqual(verify.main_file(["/e/clip.mov"], is_video=True), "/e/clip.mov")
 
+    def test_jpeg_is_the_main_file_of_a_raw_plus_jpeg_pair(self):
+        # Step 2 exports RAW companions next to the JPEG (raw_photo=True); Photos treats the
+        # JPEG as the primary, so that's the file whose tags are checked.
+        self.assertEqual(verify.main_file(["/e/IMG_1.CR2", "/e/IMG_1.JPG"], is_video=False), "/e/IMG_1.JPG")
+        self.assertEqual(verify.main_file(["/e/IMG_2.NEF", "/e/IMG_2.jpg", "/e/IMG_2.mov"], is_video=False), "/e/IMG_2.jpg")
+
+    def test_raw_only_folder_uses_the_raw(self):
+        self.assertEqual(verify.main_file(["/e/IMG_1.DNG"], is_video=False), "/e/IMG_1.DNG")
+
     def test_ambiguous_folder_is_none(self):
         self.assertIsNone(verify.main_file(["/e/a.JPG", "/e/b.JPG"], is_video=False))
         self.assertIsNone(verify.main_file([], is_video=False))

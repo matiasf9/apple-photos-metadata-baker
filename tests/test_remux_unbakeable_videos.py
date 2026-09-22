@@ -28,24 +28,37 @@ class NeedsRemuxTests(unittest.TestCase):
         self.assertFalse(remux.needs_remux(self.video("MVI_1.AVI", hasadjustments=True, path_edited="/lib/render.mov")))
 
 
-class FfmpegArgsTests(unittest.TestCase):
+class RemuxPlanTests(unittest.TestCase):
     def test_mov_compatible_streams_are_copied_without_reencoding(self):
-        self.assertEqual(remux.ffmpeg_args("mjpeg", "pcm_s16le"), ["-c:v", "copy", "-c:a", "copy"])
-        self.assertEqual(remux.ffmpeg_args("dvvideo", "pcm_s16le"), ["-c:v", "copy", "-c:a", "copy"])
+        plan = remux.plan_remux("mjpeg", "pcm_s16le")
+        self.assertEqual(plan.args, ["-c:v", "copy", "-c:a", "copy"])
+        self.assertTrue(plan.video_copied)
+        self.assertTrue(plan.audio_copied)
+        self.assertTrue(plan.lossless)
+        self.assertEqual(plan.describe(), "stream copy")
 
     def test_incompatible_video_is_reencoded_to_h264(self):
-        args = remux.ffmpeg_args("mpeg1video", "pcm_s16le")
-        self.assertIn("libx264", args)
-        self.assertEqual(args[-2:], ["-c:a", "copy"])
+        plan = remux.plan_remux("mpeg1video", "pcm_s16le")
+        self.assertIn("libx264", plan.args)
+        self.assertEqual(plan.args[-2:], ["-c:a", "copy"])
+        self.assertFalse(plan.video_copied)
+        self.assertFalse(plan.lossless)
+        self.assertIn("H.264", plan.describe())
 
-    def test_incompatible_audio_is_reencoded_to_aac(self):
-        args = remux.ffmpeg_args("mjpeg", "mp2")
-        self.assertEqual(args[:2], ["-c:v", "copy"])
-        self.assertIn("aac", args)
+    def test_incompatible_audio_alone_is_not_lossless(self):
+        # MJPEG video copied but MP2 audio transcoded: must not be reported as a pure stream copy.
+        plan = remux.plan_remux("mjpeg", "mp2")
+        self.assertEqual(plan.args[:2], ["-c:v", "copy"])
+        self.assertIn("aac", plan.args)
+        self.assertTrue(plan.video_copied)
+        self.assertFalse(plan.audio_copied)
+        self.assertFalse(plan.lossless)
+        self.assertIn("AAC", plan.describe())
 
-    def test_silent_video_gets_no_audio_track(self):
-        self.assertEqual(remux.ffmpeg_args("mjpeg", None), ["-c:v", "copy", "-an"])
-
+    def test_silent_video_gets_no_audio_track_and_counts_as_lossless(self):
+        plan = remux.plan_remux("mjpeg", None)
+        self.assertEqual(plan.args, ["-c:v", "copy", "-an"])
+        self.assertTrue(plan.lossless)
 
 REPORT = """These photos from the source album were NOT successfully exported/baked.
 Do not delete them from the 'Mismatched_Metadata' album until resolved,

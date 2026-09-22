@@ -9,19 +9,19 @@ codecs allow it, otherwise re-encoded to H.264/AAC), writes the same date/UTC-of
 Step 2 writes for videos via osxphotos' ExifWriter, and drops the result into the photo's
 export_temp/<uuid>/ folder so Step 3 imports it like any other baked file.
 """
-import re
 import sys
 import json
 import shutil
 import argparse
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-import osxphotos
 from osxphotos import ExportOptions, PhotoExporter
-from osxphotos.exiftool import exiftool_can_write, get_exiftool_path
+from osxphotos.exiftool import exiftool_can_write
 from osxphotos.exifwriter import ExifWriter, ExifOptions
-from pipeline_common import REPORT_FILENAME, export_destination, file_to_export, clear_export_folder
+from pipeline_common import (REPORT_FILENAME, export_destination, file_to_export, clear_export_folder,
+                             remove_from_report, require_exiftool, load_photosdb, add_export_arguments)
 
 # Codecs a QuickTime container can hold as-is and that Photos / Google Photos play back.
 # Anything else (MPEG-1, MPEG-4 part 2 / DivX, MP2 audio, ...) is re-encoded.
@@ -38,9 +38,29 @@ def needs_remux(photo):
     return not exiftool_can_write(suffix)
 
 
-def ffmpeg_args(video_codec, audio_codec):
-    """Codec arguments for ffmpeg: copy what QuickTime can hold, re-encode the rest."""
-    if video_codec in MOV_SAFE_VIDEO:
+@dataclass(frozen=True)
+class RemuxPlan:
+    """How ffmpeg will treat each track, so callers don't have to infer it from the argv."""
+    args: list
+    video_copied: bool
+    audio_copied: bool  # also True when there is no audio track
+
+    @property
+    def lossless(self):
+        return self.video_copied and self.audio_copied
+
+    def describe(self):
+        if self.lossless:
+            return "stream copy"
+        if self.video_copied:
+            return "video copied, audio re-encoded to AAC"
+        return "re-encoded to H.264" + ("" if self.audio_copied else " + AAC")
+
+
+def plan_remux(video_codec, audio_codec):
+    """Copy what QuickTime can hold, re-encode the rest."""
+    video_copied = video_codec in MOV_SAFE_VIDEO
+    if video_copied:
         args = ["-c:v", "copy"]
     else:
         # crf 18 is visually lossless for these low-resolution sources; even dimensions are
@@ -49,33 +69,16 @@ def ffmpeg_args(video_codec, audio_codec):
                 "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
     if audio_codec is None:
         args += ["-an"]
+        audio_copied = True
     elif audio_codec in MOV_SAFE_AUDIO:
         args += ["-c:a", "copy"]
+        audio_copied = True
     else:
         args += ["-c:a", "aac", "-b:a", "192k"]
-    return args
+        audio_copied = False
+    return RemuxPlan(args, video_copied, audio_copied)
 
 
-def remove_from_report(text, fixed_uuids):
-    """
-    Drop the entries for fixed_uuids from a Step 2 report (an entry is an indented
-    "name (UUID: ...)" line plus its more-indented problem lines). Returns the new report
-    text, or None when no entries are left and the file should be deleted.
-    """
-    out, skipping, remaining = [], False, 0
-    for line in text.splitlines(keepends=True):
-        m = re.match(r"^  (\S.*)\(UUID: ([0-9A-Za-z-]+)\)\s*$", line)
-        if m:
-            skipping = m.group(2) in fixed_uuids
-            if not skipping:
-                remaining += 1
-        elif line.startswith("      "):
-            pass  # problem line: belongs to the current entry
-        else:
-            skipping = False
-        if not skipping:
-            out.append(line)
-    return "".join(out) if remaining else None
 
 
 def probe_codecs(path):
@@ -111,21 +114,14 @@ def export_original(photo, tmpdir, force_download, timeout):
 def main():
     default_export_dir = Path(__file__).parent / "export_temp"
     parser = argparse.ArgumentParser(description="Remux AVI/MPG videos to .mov and bake their metadata (Step 2b).")
-    parser.add_argument("--album", type=str, default="Mismatched_Metadata", help="Name of the Photos album to read from.")
-    parser.add_argument("--export-dir", type=str, default=str(default_export_dir), help="Step 2's export directory.")
-    parser.add_argument("--force-download", action="store_true", help="Ask Photos.app to download originals that aren't on disk.")
-    parser.add_argument("--download-timeout", type=int, default=120, help="Seconds to wait for each iCloud download.")
+    add_export_arguments(parser, default_export_dir)
     args = parser.parse_args()
 
     for tool in ("ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             print(f"Error: {tool} is not installed or not in PATH (brew install ffmpeg).", file=sys.stderr)
             sys.exit(1)
-    try:
-        get_exiftool_path()
-    except FileNotFoundError:
-        print("Error: exiftool is not installed or not in PATH (brew install exiftool).", file=sys.stderr)
-        sys.exit(1)
+    require_exiftool()
 
     export_path = Path(args.export_dir).resolve()
     if not export_path.is_dir():
@@ -133,11 +129,7 @@ def main():
         sys.exit(1)
 
     print(f"Loading Apple Photos database to find videos in album '{args.album}' that Step 2 could not bake...")
-    try:
-        photosdb = osxphotos.PhotosDB()
-    except Exception as e:
-        print(f"Error loading Photos database: {e}", file=sys.stderr)
-        sys.exit(1)
+    photosdb = load_photosdb()
 
     videos = [p for p in photosdb.photos(albums=[args.album]) if needs_remux(p)]
     if not videos:
@@ -145,7 +137,7 @@ def main():
         return
 
     print(f"Remuxing {len(videos)} video(s) to .mov and baking metadata...")
-    fixed, failed, copied, reencoded = [], [], 0, 0
+    fixed, failed, lossless, reencoded = [], [], 0, 0
     for idx, photo in enumerate(videos):
         rendition, local_path = file_to_export(photo)
         if not local_path and not args.force_download:
@@ -159,12 +151,11 @@ def main():
             with tempfile.TemporaryDirectory(prefix="remux_") as tmp:
                 src = export_original(photo, tmp, args.force_download, args.download_timeout)
                 video_codec, audio_codec = probe_codecs(src)
-                codec_args = ffmpeg_args(video_codec, audio_codec)
-                how = "stream copy" if codec_args[1] == "copy" else "re-encode to H.264"
-                print(f"[{idx+1}/{len(videos)}] {photo.original_filename}: {video_codec}/{audio_codec or 'no audio'} -> {how}")
+                plan = plan_remux(video_codec, audio_codec)
+                print(f"[{idx+1}/{len(videos)}] {photo.original_filename}: {video_codec}/{audio_codec or 'no audio'} -> {plan.describe()}")
                 clear_export_folder(dest)
                 dest.mkdir()
-                remux_to_mov(src, target, codec_args)
+                remux_to_mov(src, target, plan.args)
             warnings, errors = ExifWriter(photo).write_exif_data(target, ExifOptions(exiftool_flags=["-m"]))
             if errors:
                 raise RuntimeError(f"exiftool: {errors}")
@@ -179,8 +170,8 @@ def main():
             failed.append((photo, str(e)))
             continue
         fixed.append(photo)
-        if codec_args[1] == "copy":
-            copied += 1
+        if plan.lossless:
+            lossless += 1
         else:
             reencoded += 1
 
@@ -189,12 +180,12 @@ def main():
         remaining = remove_from_report(report_path.read_text(), {p.uuid for p in fixed})
         if remaining is None:
             report_path.unlink()
-            print(f"\nStep 2's report is now empty and was removed.")
+            print("\nStep 2's report is now empty and was removed.")
         else:
             report_path.write_text(remaining)
             print(f"\nStep 2's report updated: {len(fixed)} entr(y/ies) resolved.")
 
-    print(f"\n{len(fixed)}/{len(videos)} video(s) remuxed to .mov and baked ({copied} stream-copied, {reencoded} re-encoded) into per-photo folders under: {export_path}")
+    print(f"\n{len(fixed)}/{len(videos)} video(s) remuxed to .mov and baked ({lossless} pure stream copies, {reencoded} with at least one track re-encoded) into per-photo folders under: {export_path}")
     if failed:
         print(f"IMPORTANT: {len(failed)} video(s) could NOT be handled and remain listed in the report:", file=sys.stderr)
         for p, why in failed:
