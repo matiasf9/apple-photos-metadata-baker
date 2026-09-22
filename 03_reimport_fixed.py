@@ -3,6 +3,7 @@ import os
 import sys
 import time
 import argparse
+import subprocess
 import unicodedata
 from pathlib import Path
 import osxphotos
@@ -80,18 +81,21 @@ def group_already_imported(files, already_imported, size_of=os.path.getsize):
     return any((_key(f), size_of(f)) in already_imported for f in files)
 
 
-def import_verified(groups, import_batch, chunk_size=20, sleep=time.sleep, log=print, retry_pauses=(10, 30, 60, 120), batch_pause=1):
+def import_verified(groups, import_batch, chunk_size=20, sleep=time.sleep, log=print, retry_pauses=(10, 30, 60, 120),
+                    batch_pause=1, restart_photos=None, restart_every=1000):
     """
     Import photo folders and make sure each one actually arrived.
 
     Photos.app's AppleScript `import` reports what it imported as its return value and
     otherwise fails quietly: a batch it dislikes comes back empty ("Cannot Import N Items -
-    Unknown error" in the UI) and photoscript never raises. On a real library ~9% of batches
-    came back empty while Photos was busy (iCloud upload, analysis of the new items) and the
-    same files imported fine once it was idle. So batches are paced, every batch is checked
-    against the returned filenames, groups that didn't land are retried one at a time with
-    escalating pauses, and whatever Photos still refuses is returned instead of being
-    reported as success.
+    Unknown error" in the UI) and photoscript never raises. On a real library, three runs in
+    a row Photos began refusing every import once ~1,760 files had been imported into the
+    same Photos process, and the same files imported fine right after a relaunch - so a
+    rejected batch triggers a Photos restart (restart_photos) before its groups are retried
+    one at a time with escalating pauses, and Photos is restarted proactively every
+    restart_every files. Batches are paced, every batch is checked against the returned
+    filenames, and whatever Photos still refuses is returned instead of being reported as
+    success.
 
     A group counts as imported when any of its files comes back: Photos folds a Live Photo's
     .mov (and a RAW pair) into the still's asset and never lists them separately.
@@ -107,12 +111,21 @@ def import_verified(groups, import_batch, chunk_size=20, sleep=time.sleep, log=p
 
     not_imported = []
     done = 0
+    since_restart = 0
     for chunk in chunk_groups(groups, chunk_size):
+        if restart_photos and since_restart >= restart_every:
+            log(f"    Restarting Photos after {since_restart} files (it starts refusing imports after a while)...")
+            restart_photos()
+            since_restart = 0
         chunk_groups_ = [g for g in groups if g and g[0] in chunk]
         returned = {_key(n) for n in import_batch(chunk)}
         missing = [g for g in chunk_groups_ if not landed(g, returned)]
         if missing:
-            log(f"    Photos rejected {len(missing)}/{len(chunk_groups_)} photo(s) in a batch; retrying them one by one with pauses...")
+            log(f"    Photos rejected {len(missing)}/{len(chunk_groups_)} photo(s) in a batch; "
+                f"{'restarting Photos and ' if restart_photos else ''}retrying them one by one with pauses...")
+            if restart_photos:
+                restart_photos()
+                since_restart = 0
         for pause in retry_pauses:
             if not missing:
                 break
@@ -125,6 +138,7 @@ def import_verified(groups, import_batch, chunk_size=20, sleep=time.sleep, log=p
             missing = still
         not_imported += missing
         done += len(chunk)
+        since_restart += len(chunk)
         log(f"Imported {done - sum(len(g) for g in not_imported)}/{sum(len(g) for g in groups)} files...")
         if batch_pause:
             sleep(batch_pause)
@@ -216,7 +230,29 @@ def main():
             imported = photoslib.import_photos(paths, album=album, skip_duplicate_check=True)
             return [p.filename for p in imported]
 
-        not_imported = import_verified(groups, import_batch)
+        def restart_photos():
+            # Photos refuses a scripted quit while one of its "Cannot Import" alerts is open
+            # ("User canceled"), so fall back to SIGTERM (what photoscript itself does) if it
+            # is still running after a grace period.
+            def running():
+                return subprocess.run(["pgrep", "-x", "Photos"], capture_output=True).returncode == 0
+            try:
+                photoslib.quit()
+            except Exception:
+                pass
+            deadline = time.time() + 30
+            while running() and time.time() < deadline:
+                time.sleep(1)
+            if running():
+                subprocess.run(["killall", "Photos"], capture_output=True)
+                deadline = time.time() + 30
+                while running() and time.time() < deadline:
+                    time.sleep(1)
+            time.sleep(3)
+            photoslib.activate()
+            time.sleep(8)
+
+        not_imported = import_verified(groups, import_batch, restart_photos=restart_photos)
     except Exception as e:
         print(f"Error communicating with Photos.app: {e}", file=sys.stderr)
         sys.exit(1)

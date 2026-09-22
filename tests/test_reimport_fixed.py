@@ -189,6 +189,31 @@ class ImportVerifiedTests(unittest.TestCase):
         self.assertEqual(not_imported, [["/e/A/bad.jpg"]])
         self.assertEqual(slept, [1, 5])
 
+    def test_photos_is_restarted_when_a_batch_is_rejected_before_retrying(self):
+        # Real library: three runs in a row, Photos started refusing every import at ~1,760
+        # imports into its process lifetime; the same files imported fine right after a
+        # relaunch. So a rejection triggers a restart before the one-by-one retries.
+        class DeadUntilRestarted(FakePhotos):
+            def __init__(self): super().__init__(); self.dead = True; self.restarts = 0
+            def import_batch(self, paths):
+                self.calls.append([Path(p).name for p in paths])
+                return [] if self.dead else super().import_batch(paths)
+            def restart(self): self.dead = False; self.restarts += 1
+        photos = DeadUntilRestarted()
+        not_imported = reimport.import_verified([["/e/A/a.jpg"], ["/e/B/b.jpg"]], photos.import_batch, chunk_size=5,
+                                                sleep=lambda s: None, log=lambda m: None, restart_photos=photos.restart, batch_pause=0)
+        self.assertEqual(not_imported, [])
+        self.assertEqual(photos.restarts, 1)
+        self.assertEqual(sorted(photos.imported), ["a.jpg", "b.jpg"])
+
+    def test_photos_is_restarted_proactively_every_n_files(self):
+        photos = FakePhotos(); restarts = []
+        groups = [[f"/e/{n}/{n}.jpg"] for n in "abcdefg"]
+        reimport.import_verified(groups, photos.import_batch, chunk_size=2, sleep=lambda s: None, log=lambda m: None,
+                                 restart_photos=lambda: restarts.append(1), restart_every=4, batch_pause=0)
+        self.assertEqual(len(restarts), 1)  # after 4 files, not again before the end
+        self.assertEqual(len(photos.imported), 7)
+
     def test_pauses_briefly_between_successful_batches_to_let_photos_keep_up(self):
         photos = FakePhotos(); slept = []
         reimport.import_verified([["/e/A/a.jpg"], ["/e/B/b.jpg"]], photos.import_batch, chunk_size=1, sleep=slept.append, log=lambda m: None, batch_pause=2)
