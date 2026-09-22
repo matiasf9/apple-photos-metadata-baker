@@ -64,6 +64,13 @@ class CollectExportGroupsTests(unittest.TestCase):
         self.touch("UUID-A", "notes.txt")
         self.assertEqual(reimport.collect_export_groups(self.root), [])
 
+    def test_every_format_step_2_wrote_is_imported_including_old_phone_video(self):
+        # Real library: 27 .3gp and 4 .mpg exports were silently dropped by an extension whitelist.
+        a = self.touch("UUID-A", "video.3gp")
+        b = self.touch("UUID-B", "clip.MPG")
+        c = self.touch("UUID-C", "IMG_1.webp")
+        self.assertEqual(reimport.collect_export_groups(self.root), [[a], [b], [c]])
+
 
 class AlreadyImportedTests(unittest.TestCase):
     def test_keys_are_lowercase_name_and_size(self):

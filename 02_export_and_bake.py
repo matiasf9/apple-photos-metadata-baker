@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import sys
+import shutil
 import argparse
 from pathlib import Path
 import osxphotos
@@ -8,10 +9,21 @@ from osxphotos.exiftool import get_exiftool_path
 from pipeline_common import REPORT_FILENAME
 
 
-def build_export_options(force_download, timeout):
+# Image formats exiftool can't write date/GPS into; osxphotos converts them to JPEG on export
+# (CoreImage, full quality) so the metadata can be baked. Videos have no such path.
+CONVERT_TO_JPEG_SUFFIXES = {".bmp", ".gif"}
+
+
+def needs_jpeg_conversion(path):
+    return bool(path) and Path(path).suffix.lower() in CONVERT_TO_JPEG_SUFFIXES
+
+
+def build_export_options(force_download, timeout, edited=False, convert_to_jpeg=False):
     """
-    Export the original file (plus Live Photo video and RAW pair) and have osxphotos bake the
-    database metadata straight into it with exiftool. osxphotos writes the adjusted date/time,
+    Export the photo's file (plus Live Photo video and RAW pair) and have osxphotos bake the
+    database metadata straight into it with exiftool. `edited` selects the edited rendition
+    Photos rendered (crops, filters, retouches, trims) instead of the untouched original, so
+    a photo the user edited reaches Google Photos with its edits *and* the fixed metadata. osxphotos writes the adjusted date/time,
     UTC offset and GPS to the tags consumers actually read (EXIF:DateTimeOriginal,
     EXIF:OffsetTimeOriginal, EXIF:GPSLatitude/Longitude(+Ref), and QuickTime:CreateDate /
     GPSCoordinates for videos), so no sidecar round-trip is needed.
@@ -21,10 +33,15 @@ def build_export_options(force_download, timeout):
 
     download_missing only fetches originals that aren't on disk (via Photos.app); everything
     else is still a plain filesystem export.
+
+    exiftool -m: ignore *minor* errors (e.g. corrupt MakerNotes in old camera JPEGs) instead
+    of refusing to write the date/GPS at all.
     """
     return ExportOptions(
         exiftool=True,
-        edited=False,
+        exiftool_flags=["-m"],
+        convert_to_jpeg=convert_to_jpeg,
+        edited=edited,
         live_photo=True,
         raw_photo=True,
         overwrite=True,
@@ -45,6 +62,21 @@ def export_destination(export_root, photo):
     return export_root / photo.uuid
 
 
+def file_to_export(photo):
+    """
+    Which rendition Step 2 exports for this photo and where it lives on disk.
+
+    Returns ("original" | "edited", path-or-None). None means the file isn't downloaded
+    locally (iCloud "Optimize Mac Storage", or an edit Photos hasn't rendered locally), so a
+    plain filesystem export can't work and the photo must be skipped or force-downloaded.
+    """
+    if photo.hasadjustments:
+        return ("edited", photo.path_edited or None)
+    if photo.ismissing:
+        return ("original", None)
+    return ("original", photo.path or None)
+
+
 def _format_error_entry(entry):
     """ExportResults error lists hold (filename, message) tuples; be tolerant of plain strings."""
     if isinstance(entry, (tuple, list)) and len(entry) == 2:
@@ -62,9 +94,27 @@ def export_problems(results):
     problems += [f"export error - {_format_error_entry(e)}" for e in results.error]
     problems += [f"exiftool error - {_format_error_entry(e)}" for e in results.exiftool_error]
     problems += [f"original missing (not downloaded from iCloud) - {Path(str(m)).name}" for m in results.missing]
+    # osxphotos only warns when exiftool can't write the file's format (.avi, .mpg, ...), but
+    # a file whose metadata was never written is not baked.
+    problems += [
+        f"metadata cannot be written into this file format - {_format_error_entry(w)}"
+        for w in results.exiftool_warning
+        if "Unsupported file type for exiftool" in str(w)
+    ]
     if not results.exported and not problems:
         problems.append("nothing was exported")
     return problems
+
+
+def clear_export_folder(folder):
+    """
+    Remove a photo's export folder. Used before every export so a re-run rebuilds the folder
+    from scratch (overwrite=True only replaces same-named files, so e.g. a BMP converted to
+    JPEG on a later run would otherwise sit next to the stale BMP), and after a failure so
+    export_temp/ only ever holds files whose metadata was actually baked: Step 3 imports
+    everything in it and the cleanup step deletes the originals afterwards.
+    """
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 def main():
@@ -111,31 +161,43 @@ def main():
         print(f"No photos found in album '{args.album}'. Has Step 1 been run?")
         sys.exit(0)
 
-    options = build_export_options(force_download=args.force_download, timeout=args.download_timeout)
-
     print(f"Exporting {len(photos)} photos to {export_path} and baking metadata with exiftool...")
     skipped_missing = []
     failed = []  # (photo, [problem, ...])
     exported_count = 0
+    edited_count = 0
+    converted_count = 0
     for idx, photo in enumerate(photos):
-        # If the original hasn't been downloaded from iCloud yet (e.g. "Optimize Mac
-        # Storage" evicted it), photo.path is None and a direct filesystem export will
-        # just fail. Skip it explicitly (or force a download) rather than losing it silently.
-        if photo.ismissing or not photo.path:
+        rendition, local_path = file_to_export(photo)
+        # If the file hasn't been downloaded from iCloud yet (e.g. "Optimize Mac Storage"
+        # evicted it, or Photos hasn't rendered the edit locally), a direct filesystem export
+        # will just fail. Skip it explicitly (or force a download) rather than losing it silently.
+        if not local_path:
             if not args.force_download:
-                print(f"[{idx+1}/{len(photos)}] SKIPPING {photo.filename}: not downloaded locally from iCloud (use --force-download to fetch it).", file=sys.stderr)
+                print(f"[{idx+1}/{len(photos)}] SKIPPING {photo.original_filename}: {rendition} not downloaded locally from iCloud (use --force-download to fetch it).", file=sys.stderr)
                 skipped_missing.append(photo)
                 continue
-            print(f"[{idx+1}/{len(photos)}] {photo.filename} not downloaded locally; asking Photos.app to fetch the original from iCloud...")
+            print(f"[{idx+1}/{len(photos)}] {photo.original_filename}: {rendition} not downloaded locally; asking Photos.app to fetch it from iCloud...")
 
-        print(f"[{idx+1}/{len(photos)}] Exporting + baking {photo.filename}...")
+        if rendition == "edited":
+            edited_count += 1
+        convert = needs_jpeg_conversion(local_path or photo.original_filename)
+        if convert:
+            converted_count += 1
+        options = build_export_options(
+            force_download=args.force_download, timeout=args.download_timeout,
+            edited=(rendition == "edited"), convert_to_jpeg=convert,
+        )
+        print(f"[{idx+1}/{len(photos)}] Exporting + baking {photo.original_filename} ({rendition}{', converted to JPEG' if convert else ''})...")
+        dest = export_destination(export_path, photo)
         try:
-            dest = export_destination(export_path, photo)
-            dest.mkdir(exist_ok=True)
+            clear_export_folder(dest)
+            dest.mkdir()
             results = PhotoExporter(photo).export(str(dest), options=options)
         except Exception as e:
             print(f"Error exporting photo {photo.filename}: {e}", file=sys.stderr)
             failed.append((photo, [f"export raised: {e}"]))
+            clear_export_folder(dest)
             continue
 
         for entry in results.exiftool_warning:
@@ -146,6 +208,7 @@ def main():
             for problem in problems:
                 print(f"    {problem}", file=sys.stderr)
             failed.append((photo, problems))
+            clear_export_folder(dest)
             continue
 
         exported_count += 1
@@ -160,7 +223,8 @@ def main():
         with open(report_path, "w") as f:
             f.write("These photos from the source album were NOT successfully exported/baked.\n")
             f.write(f"Do not delete them from the '{args.album}' album until resolved,\n")
-            f.write("or you will lose their manually-edited metadata permanently.\n\n")
+            f.write("or you will lose their manually-edited metadata permanently.\n")
+            f.write("Their export folders were removed so Step 3 won't re-import un-baked files.\n\n")
             f.write("Skipped (not downloaded from iCloud):\n")
             for p in skipped_missing:
                 f.write(f"  {p.filename} (UUID: {p.uuid})\n")
@@ -172,6 +236,10 @@ def main():
         print(f"Details written to: {report_path}", file=sys.stderr)
 
     print(f"\n{exported_count}/{len(photos)} photo(s) exported and baked into per-photo folders under: {export_path}")
+    if edited_count:
+        print(f"{edited_count} of them had edits in Photos and were exported as their edited rendition (filename suffixed _edited).")
+    if converted_count:
+        print(f"{converted_count} BMP/GIF image(s) were converted to JPEG so the metadata could be written into them.")
     if skipped_missing or failed:
         print(
             f"IMPORTANT: {len(skipped_missing) + len(failed)} photo(s) were NOT baked - see the report above. "

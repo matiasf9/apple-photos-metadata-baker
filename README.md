@@ -22,9 +22,9 @@ You'll also need to grant your terminal (or IDE) **Full Disk Access** in `System
 
 If you use iCloud Photos with **"Optimize Mac Storage"** enabled (`System Settings > Apple ID > iCloud > Photos`), some originals may only exist in iCloud, not on disk yet. Step 1 still scans those (it only needs the database), but Step 2 needs the file: it skips them and lists them in a report rather than acting on incomplete data. For full coverage, switch to "Download Originals to this Mac" and let iCloud finish syncing before running Step 2, or use `02_export_and_bake.py --force-download` to fetch just the missing originals on demand (slower).
 
-Two scope notes:
-- **Hidden photos are skipped** by Step 1.
-- Step 2 exports the **original** pixels. Any crops/filters/retouches you made in Photos are not carried over (only the date/time/location metadata is), and the cleanup step deletes the edited version. If that matters for some photos, handle those by hand.
+Scope notes:
+- **Hidden photos are skipped** by Step 1, and so are items from **iCloud Shared Albums** (they aren't your library originals, and Photos refuses to put them in a regular album).
+- Photos you edited in Photos (crop, filter, retouch, trim) are exported as their **edited rendition** (filename suffixed `_edited`), so the edit and the fixed metadata both reach Google Photos. Everything else is exported as the untouched original.
 - Step 1 compares against the snapshot of the original file's EXIF that Photos keeps in its database (`ZEXTENDEDATTRIBUTES`). The original *date* in that snapshot was only added in macOS Ventura, so for photos imported before that an edited date may not be detectable. If an asset has no snapshot row at all, location changes on it can't be detected either; the scan tells you how many such photos there are. Sanity-check the dry run against an old photo you know you edited, and treat a surprisingly large "location added" count as a sign that those originals simply had no GPS.
 
 ---
@@ -63,6 +63,8 @@ Scan your Photos library and group all flagged files into a `"Mismatched_Metadat
   ```
   *(Note: You will need to grant Automation Permissions to your terminal or IDE in **System Settings > Privacy & Security > Automation** when Photos.app opens.)*
 
+  The script re-reads the album after every batch and retries individually, because Photos' AppleScript `add` silently drops a whole batch when it dislikes one item. Re-running is safe: photos already in the album are skipped. It exits non-zero and lists any photo Photos still refused.
+
 By default, two kinds of timezone-only differences are treated as false positives (Photos re-labelling a timezone, not a manual edit) and excluded: photos whose displayed date/time is identical and only the recorded UTC offset differs, and photos whose actual moment is identical but the displayed time differs (typically Photos storing the same instant as +00:00 while the file says e.g. 11:31 −07:00 — baking that would push the artifact into the file). Pass `--include-timezone-only` to flag both anyway. Location changes under ~200 m are treated as precision noise. The scan ends with a per-reason breakdown; use it to sanity-check the run against a few photos you remember editing.
 
 ### Step 2: Export & EXIF Baking
@@ -70,7 +72,9 @@ Export all photos from `"Mismatched_Metadata"` into the local `export_temp/` dir
 ```bash
 ./venv/bin/python 02_export_and_bake.py
 ```
-Per-photo folders are what make this safe: Photos libraries are full of unrelated files that share a name (`IMG_0001.JPG` from several devices), and a flat folder would let one overwrite another. Re-running is also safe: each photo's folder is overwritten in place rather than duplicated.
+Per-photo folders are what make this safe: Photos libraries are full of unrelated files that share a name (`IMG_0001.JPG` from several devices), and a flat folder would let one overwrite another. Re-running is also safe: each photo's folder is rebuilt from scratch rather than duplicated.
+
+Format notes: BMP and GIF images are converted to JPEG on export (exiftool can't write into them); minor exiftool errors such as corrupt MakerNotes in old camera JPEGs are ignored so the date/GPS still gets written. **AVI and MPG videos cannot carry this metadata at all** — they are reported as failures (and their folders removed) so you can decide separately: fix their dates by hand in Google Photos after upload, or remux them to MOV/MP4 first.
 
 If any photo couldn't be exported **or** baked (not yet downloaded from iCloud, an export error, or an `exiftool` error), the script exits non-zero and lists them in `export_temp/_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt` — **do not delete those from the `Mismatched_Metadata` album** in the cleanup step below until you've resolved them (re-run with `--force-download` to fetch missing originals from iCloud, slower but complete). A photo is only counted as done when its metadata was actually written.
 

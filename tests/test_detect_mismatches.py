@@ -97,3 +97,66 @@ class LocationMismatchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShouldScanTests(unittest.TestCase):
+    def photo(self, **overrides):
+        base = dict(hidden=False, intrash=False, shared=False)
+        base.update(overrides)
+        return SimpleNamespace(**base)
+
+    def test_ordinary_library_photo_is_scanned(self):
+        self.assertTrue(detect.should_scan(self.photo()))
+
+    def test_hidden_and_trashed_photos_are_skipped(self):
+        self.assertFalse(detect.should_scan(self.photo(hidden=True)))
+        self.assertFalse(detect.should_scan(self.photo(intrash=True)))
+
+    def test_icloud_shared_album_items_are_skipped(self):
+        # Photos refuses to add shared-album items to a regular album (and rejects the whole
+        # AppleScript batch they're in); they aren't the user's library originals either.
+        self.assertFalse(detect.should_scan(self.photo(shared=True)))
+
+
+class FakeAlbum:
+    """Behaves like Photos.app's AppleScript `add`: silently drops the WHOLE batch if any item
+    in it can't be added, and never raises."""
+    def __init__(self, unaddable=()):
+        self.unaddable = set(unaddable)
+        self.contents = set()
+        self.calls = []
+
+    def add(self, uuids):
+        self.calls.append(list(uuids))
+        if not self.unaddable.intersection(uuids):
+            self.contents.update(uuids)
+
+    def members(self):
+        return set(self.contents)
+
+
+class AddToAlbumVerifiedTests(unittest.TestCase):
+    def test_all_added_in_chunks_when_nothing_fails(self):
+        album = FakeAlbum()
+        not_added = detect.add_to_album_verified(["a", "b", "c", "d", "e"], album.add, album.members, chunk_size=2)
+        self.assertEqual(not_added, [])
+        self.assertEqual(album.members(), {"a", "b", "c", "d", "e"})
+        self.assertEqual([len(c) for c in album.calls], [2, 2, 1])
+
+    def test_a_rejected_batch_falls_back_to_one_by_one_so_good_photos_still_land(self):
+        album = FakeAlbum(unaddable={"c"})
+        not_added = detect.add_to_album_verified(["a", "b", "c", "d"], album.add, album.members, chunk_size=4)
+        self.assertEqual(album.members(), {"a", "b", "d"})
+        self.assertEqual(not_added, ["c"])
+
+    def test_photos_already_in_the_album_are_not_re_added(self):
+        album = FakeAlbum()
+        album.contents = {"a"}
+        detect.add_to_album_verified(["a", "b"], album.add, album.members, chunk_size=10, log=lambda m: None)
+        self.assertEqual(album.calls, [["b"]])
+
+    def test_reports_progress(self):
+        album = FakeAlbum()
+        seen = []
+        detect.add_to_album_verified(["a", "b", "c"], album.add, album.members, chunk_size=2, log=seen.append)
+        self.assertTrue(any("2/3" in m for m in seen))
