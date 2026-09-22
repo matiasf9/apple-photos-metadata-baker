@@ -1,0 +1,72 @@
+import datetime
+import unittest
+from types import SimpleNamespace
+
+from tests.helpers import load_script
+
+verify = load_script("verify_export")
+
+MINUS3 = datetime.timezone(datetime.timedelta(hours=-3))
+
+
+def photo(**kw):
+    base = dict(ismovie=False, date=datetime.datetime(2010, 1, 10, 7, 22, 45, tzinfo=MINUS3), latitude=-29.2471, longitude=-71.4677)
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+class ComparePhotoTests(unittest.TestCase):
+    def test_matching_photo_has_no_problems(self):
+        tags = {"DateTimeOriginal": "2010:01:10 07:22:45", "OffsetTimeOriginal": "-03:00", "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        self.assertEqual(verify.compare(photo(), tags), [])
+
+    def test_wrong_wall_clock_is_reported(self):
+        tags = {"DateTimeOriginal": "2010:01:10 10:22:45", "OffsetTimeOriginal": "-03:00", "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        self.assertTrue(any("DateTimeOriginal" in p for p in verify.compare(photo(), tags)))
+
+    def test_wrong_offset_is_reported(self):
+        tags = {"DateTimeOriginal": "2010:01:10 07:22:45", "OffsetTimeOriginal": "+00:00", "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        self.assertTrue(any("OffsetTimeOriginal" in p for p in verify.compare(photo(), tags)))
+
+    def test_missing_gps_is_reported_when_photos_has_a_location(self):
+        tags = {"DateTimeOriginal": "2010:01:10 07:22:45", "OffsetTimeOriginal": "-03:00"}
+        self.assertTrue(any("GPS" in p for p in verify.compare(photo(), tags)))
+
+    def test_no_location_in_photos_and_none_in_file_is_fine(self):
+        tags = {"DateTimeOriginal": "2010:01:10 07:22:45", "OffsetTimeOriginal": "-03:00"}
+        self.assertEqual(verify.compare(photo(latitude=None, longitude=None), tags), [])
+
+    def test_unparseable_date_is_reported(self):
+        tags = {"DateTimeOriginal": "0000:00:00 00:00:00", "OffsetTimeOriginal": "-03:00", "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        self.assertTrue(any("DateTimeOriginal" in p for p in verify.compare(photo(), tags)))
+
+
+class CompareVideoTests(unittest.TestCase):
+    def test_video_create_date_is_compared_in_utc(self):
+        # 07:22:45 at -03:00 is 10:22:45 UTC, which is what QuickTime:CreateDate holds.
+        tags = {"QuickTime:CreateDate": "2010:01:10 10:22:45", "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        self.assertEqual(verify.compare(photo(ismovie=True), tags), [])
+
+    def test_video_with_local_time_in_create_date_is_reported(self):
+        tags = {"QuickTime:CreateDate": "2010:01:10 07:22:45", "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        self.assertTrue(any("CreateDate" in p for p in verify.compare(photo(ismovie=True), tags)))
+
+    def test_video_gps_can_come_from_keys_gpscoordinates(self):
+        tags = {"QuickTime:CreateDate": "2010:01:10 10:22:45", "GPSCoordinates": "-29.2471 -71.4677 0"}
+        self.assertEqual(verify.compare(photo(ismovie=True), tags), [])
+
+
+class MainFileTests(unittest.TestCase):
+    def test_still_is_the_main_file_of_a_live_photo_folder(self):
+        self.assertEqual(verify.main_file(["/e/IMG_1.JPG", "/e/IMG_1.mov"], is_video=False), "/e/IMG_1.JPG")
+
+    def test_video_is_the_main_file_of_a_video_folder(self):
+        self.assertEqual(verify.main_file(["/e/clip.mov"], is_video=True), "/e/clip.mov")
+
+    def test_ambiguous_folder_is_none(self):
+        self.assertIsNone(verify.main_file(["/e/a.JPG", "/e/b.JPG"], is_video=False))
+        self.assertIsNone(verify.main_file([], is_video=False))
+
+
+if __name__ == "__main__":
+    unittest.main()
