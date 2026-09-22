@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import os
 import sys
+import time
 import argparse
+import unicodedata
 from pathlib import Path
 import osxphotos
 import photoscript
@@ -69,6 +71,53 @@ def group_already_imported(files, already_imported, size_of=os.path.getsize):
     video and a RAW pair into the still's asset, so only the still shows up with a filename.
     """
     return any((Path(f).name.lower(), size_of(f)) in already_imported for f in files)
+
+
+def _key(name):
+    """Filename comparison key: Photos may hand back NFC where the disk has NFD, and case
+    can differ."""
+    return unicodedata.normalize("NFC", Path(name).name).lower()
+
+
+def import_verified(groups, import_batch, chunk_size=20, sleep=time.sleep, log=print, retry_pause=10):
+    """
+    Import photo folders and make sure each one actually arrived.
+
+    Photos.app's AppleScript `import` reports what it imported as its return value and
+    otherwise fails quietly: a batch it dislikes comes back empty ("Cannot Import N Items -
+    Unknown error" in the UI) and photoscript never raises. So every batch is checked against
+    the returned filenames; groups that didn't land are retried one at a time after a pause
+    (Photos needs a breather after a rejected batch), and whatever it still refuses is
+    returned instead of being reported as success.
+
+    A group counts as imported when any of its files comes back: Photos folds a Live Photo's
+    .mov (and a RAW pair) into the still's asset and never lists them separately.
+
+    Args:
+        groups: list of file-path lists, one per photo folder
+        import_batch: callable(list_of_paths) -> list of filenames Photos reports as imported
+
+    Returns: list of groups that could not be imported.
+    """
+    def landed(group, returned):
+        return any(_key(f) in returned for f in group)
+
+    not_imported = []
+    done = 0
+    for chunk in chunk_groups(groups, chunk_size):
+        chunk_groups_ = [g for g in groups if g and g[0] in chunk]
+        returned = {_key(n) for n in import_batch(chunk)}
+        missing = [g for g in chunk_groups_ if not landed(g, returned)]
+        if missing:
+            log(f"    Photos rejected {len(missing)}/{len(chunk_groups_)} photo(s) in a batch; pausing {retry_pause}s and retrying them one by one...")
+            sleep(retry_pause)
+            for group in missing:
+                returned = {_key(n) for n in import_batch(group)}
+                if not landed(group, returned):
+                    not_imported.append(group)
+        done += len(chunk)
+        log(f"Imported {done - sum(len(g) for g in not_imported)}/{sum(len(g) for g in groups)} files...")
+    return not_imported
 
 
 def main():
@@ -147,35 +196,44 @@ def main():
             print(f"Created new album '{args.album}'.")
 
         print("Importing fixed photos into Photos.app...")
-        # Import in chunks to prevent AppleScript timeouts and show progress, without ever
-        # separating a Live Photo's still from its video.
-        imported = 0
-        for chunk in chunk_groups(groups, chunk_size=20):
-            photoslib.import_photos(chunk, album=album)
-            imported += len(chunk)
-            print(f"Imported {imported}/{total_files} files...")
 
-        print(f"\nSuccessfully imported all photos into album '{args.album}'!")
+        def import_batch(paths):
+            # skip_duplicate_check=True is essential: every baked file is pixel-identical to
+            # the original it replaces, so Photos' content-based duplicate check would either
+            # block on a "duplicate item" sheet (hanging the run) or reject the batch.
+            # Re-run safety is handled above by the (filename, size) dedupe instead.
+            imported = photoslib.import_photos(paths, album=album, skip_duplicate_check=True)
+            return [p.filename for p in imported]
 
-        # Display validation and cleanup instructions
-        print("\n" + "="*60)
-        print("VERIFICATION & CLEANUP INSTRUCTIONS")
-        print("="*60)
-        print("1. Open the Apple Photos application.")
-        print(f"2. Inspect the '{args.album}' album.")
-        print("   Verify that the dates, times, and locations are correctly preserved.")
-        print("3. Once you confirm the imported photos look perfect:")
-        print("   a. Open the 'Mismatched_Metadata' album in Apple Photos.")
-        print("   b. Select all photos inside this album (Cmd+A).")
-        print("   c. Press Command + Delete (⌘ + ⌫) to delete them from your Library.")
-        print("      (Note: Just pressing 'Delete' only removes them from the album.)")
-        print("   d. You can empty the 'Recently Deleted' album in Photos to erase them immediately.")
-        print(f"4. Finally, you can delete the temporary export folder: {export_path}")
-        print("="*60)
-
+        not_imported = import_verified(groups, import_batch)
     except Exception as e:
         print(f"Error communicating with Photos.app: {e}", file=sys.stderr)
         sys.exit(1)
+
+    imported_groups = len(groups) - len(not_imported)
+    print(f"\nImported {imported_groups}/{len(groups)} photo(s) into album '{args.album}'.")
+    if not_imported:
+        print(f"\nERROR: Photos refused to import {len(not_imported)} photo(s) even individually:", file=sys.stderr)
+        for group in not_imported:
+            print(f"  {Path(group[0]).parent.name}/{', '.join(Path(f).name for f in group)}", file=sys.stderr)
+        print("Re-run this step to try again; the ones already imported will be skipped.", file=sys.stderr)
+        sys.exit(1)
+
+    # Display validation and cleanup instructions
+    print("\n" + "="*60)
+    print("VERIFICATION & CLEANUP INSTRUCTIONS")
+    print("="*60)
+    print("1. Open the Apple Photos application.")
+    print(f"2. Inspect the '{args.album}' album.")
+    print("   Verify that the dates, times, and locations are correctly preserved.")
+    print("3. Once you confirm the imported photos look perfect:")
+    print("   a. Open the 'Mismatched_Metadata' album in Apple Photos.")
+    print("   b. Select all photos inside this album (Cmd+A).")
+    print("   c. Press Command + Delete (⌘ + ⌫) to delete them from your Library.")
+    print("      (Note: Just pressing 'Delete' only removes them from the album.)")
+    print("   d. You can empty the 'Recently Deleted' album in Photos to erase them immediately.")
+    print(f"4. Finally, you can delete the temporary export folder: {export_path}")
+    print("="*60)
 
 if __name__ == "__main__":
     main()

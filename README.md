@@ -98,7 +98,7 @@ Import the baked files back into Photos.app under a new album `"Mismatched_Metad
 ```bash
 ./venv/bin/python 03_reimport_fixed.py
 ```
-Files are imported in batches that never separate a Live Photo's still from its video, so Photos pairs them again. Re-running skips photos already in the album (matched by original filename **and** size, so same-named photos aren't confused).
+Files are imported in batches that never separate a Live Photo's still from its video, so Photos pairs them again. Photos' own duplicate check is turned off for these imports — every baked file is pixel-identical to the original it replaces, so that check would either block on a "duplicate item" sheet or reject whole batches with "Unknown error". Re-run safety comes from the script instead: it skips photos already in the album (matched by original filename **and** size, so same-named photos aren't confused), checks what Photos reports back after every batch, retries anything missing one photo at a time, and exits non-zero listing whatever Photos still refused.
 
 ---
 

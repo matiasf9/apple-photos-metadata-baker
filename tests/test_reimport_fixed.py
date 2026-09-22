@@ -94,5 +94,72 @@ class AlreadyImportedTests(unittest.TestCase):
         self.assertFalse(reimport.group_already_imported(["/e/B/IMG_1.JPG"], already, size_of=sizes.get))
 
 
+
+
+class FakePhotos:
+    """Mimics Photos.app's AppleScript import: returns the filenames it actually imported,
+    which may silently be fewer than asked. A Live Photo's .mov never comes back on its own -
+    Photos folds it into the still's asset."""
+    def __init__(self, reject_always=(), reject_first_batch_containing=()):
+        self.reject_always = set(reject_always)
+        self.reject_once = set(reject_first_batch_containing)
+        self.calls = []
+        self.imported = []
+
+    def import_batch(self, paths):
+        names = [Path(p).name for p in paths]
+        self.calls.append(names)
+        if self.reject_once.intersection(names):
+            self.reject_once -= set(names)
+            return []  # whole batch rejected, "Unknown error"
+        ok = [n for n in names if n not in self.reject_always and not n.lower().endswith(".mov")]
+        self.imported += ok
+        return ok
+
+
+class ImportVerifiedTests(unittest.TestCase):
+    def test_everything_imports_in_batches(self):
+        photos = FakePhotos()
+        groups = [["/e/A/a.jpg"], ["/e/B/b.jpg"], ["/e/C/c.jpg"]]
+        not_imported = reimport.import_verified(groups, photos.import_batch, chunk_size=2, sleep=lambda s: None, log=lambda m: None)
+        self.assertEqual(not_imported, [])
+        self.assertEqual(photos.imported, ["a.jpg", "b.jpg", "c.jpg"])
+        self.assertEqual([len(c) for c in photos.calls], [2, 1])
+
+    def test_a_rejected_batch_is_retried_one_group_at_a_time(self):
+        photos = FakePhotos(reject_first_batch_containing={"a.jpg"})
+        groups = [["/e/A/a.jpg"], ["/e/B/b.jpg"]]
+        not_imported = reimport.import_verified(groups, photos.import_batch, chunk_size=2, sleep=lambda s: None, log=lambda m: None)
+        self.assertEqual(not_imported, [])
+        self.assertEqual(sorted(photos.imported), ["a.jpg", "b.jpg"])
+
+    def test_a_group_photos_keeps_refusing_is_reported(self):
+        photos = FakePhotos(reject_always={"bad.jpg"})
+        groups = [["/e/A/a.jpg"], ["/e/B/bad.jpg"]]
+        not_imported = reimport.import_verified(groups, photos.import_batch, chunk_size=5, sleep=lambda s: None, log=lambda m: None)
+        self.assertEqual(not_imported, [["/e/B/bad.jpg"]])
+        self.assertEqual(photos.imported, ["a.jpg"])
+
+    def test_live_photo_counts_as_imported_when_only_its_still_comes_back(self):
+        photos = FakePhotos()
+        groups = [["/e/A/IMG_1.HEIC", "/e/A/IMG_1.mov"]]
+        not_imported = reimport.import_verified(groups, photos.import_batch, chunk_size=5, sleep=lambda s: None, log=lambda m: None)
+        self.assertEqual(not_imported, [])
+        self.assertEqual(len(photos.calls), 1)
+
+    def test_filename_match_ignores_unicode_normalization_and_case(self):
+        import unicodedata
+        nfd = unicodedata.normalize("NFD", "Señal.JPG")
+        photos = FakePhotos()
+        photos.import_batch = lambda paths: [unicodedata.normalize("NFC", "señal.jpg")]
+        not_imported = reimport.import_verified([[f"/e/A/{nfd}"]], photos.import_batch, chunk_size=5, sleep=lambda s: None, log=lambda m: None)
+        self.assertEqual(not_imported, [])
+
+    def test_pauses_before_retrying_a_failed_batch(self):
+        photos = FakePhotos(reject_first_batch_containing={"a.jpg"})
+        slept = []
+        reimport.import_verified([["/e/A/a.jpg"]], photos.import_batch, chunk_size=5, sleep=slept.append, log=lambda m: None)
+        self.assertTrue(slept and slept[0] > 0)
+
 if __name__ == "__main__":
     unittest.main()
