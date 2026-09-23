@@ -43,6 +43,15 @@ class BuildExportOptionsTests(unittest.TestCase):
         # told to ignore minor errors, and the date/GPS never got baked.
         self.assertIn("-m", bake.build_export_options(force_download=False, timeout=120).exiftool_flags)
 
+    def test_stale_xmp_date_tags_are_deleted_so_photos_reads_the_baked_exif(self):
+        # Real library: 228 photos carried a legacy XMP block (Picasa/Photoshop era) whose
+        # date Photos prefers over EXIF on import - one was 19 years off. exiftool applies
+        # these deletions in the same pass that writes the correct EXIF.
+        flags = bake.build_export_options(force_download=False, timeout=120).exiftool_flags
+        for tag in ("-XMP-exif:DateTimeOriginal=", "-XMP-exif:DateTimeDigitized=",
+                    "-XMP-xmp:CreateDate=", "-XMP-xmp:ModifyDate=", "-XMP-photoshop:DateCreated="):
+            self.assertIn(tag, flags)
+
     def test_jpeg_conversion_can_be_requested_per_photo(self):
         self.assertTrue(bake.build_export_options(force_download=False, timeout=120, convert_to_jpeg=True).convert_to_jpeg)
         self.assertFalse(bake.build_export_options(force_download=False, timeout=120).convert_to_jpeg)

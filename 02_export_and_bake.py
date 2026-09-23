@@ -11,6 +11,18 @@ from pipeline_common import (REPORT_FILENAME, export_destination, file_to_export
 # (CoreImage, full quality) so the metadata can be baked. Videos have no such path.
 CONVERT_TO_JPEG_SUFFIXES = {".bmp", ".gif"}
 
+# Legacy XMP blocks (Picasa/Photoshop era) carry their own date, which Photos and other
+# consumers prefer over EXIF on import - on a real library 228 photos came back with the XMP
+# date instead of the baked one, one of them 19 years off. exiftool applies these deletions in
+# the same pass that writes the correct EXIF, so the file is left with one authoritative date.
+STALE_XMP_DATE_TAGS = [
+    "-XMP-exif:DateTimeOriginal=",
+    "-XMP-exif:DateTimeDigitized=",
+    "-XMP-xmp:CreateDate=",
+    "-XMP-xmp:ModifyDate=",
+    "-XMP-photoshop:DateCreated=",
+]
+
 
 def needs_jpeg_conversion(path):
     return bool(path) and Path(path).suffix.lower() in CONVERT_TO_JPEG_SUFFIXES
@@ -35,11 +47,12 @@ def build_export_options(force_download, timeout, edited=False, convert_to_jpeg=
     else is still a plain filesystem export.
 
     exiftool -m: ignore *minor* errors (e.g. corrupt MakerNotes in old camera JPEGs) instead
-    of refusing to write the date/GPS at all.
+    of refusing to write the date/GPS at all. The -XMP-...= flags delete stale XMP date tags
+    in the same pass (see STALE_XMP_DATE_TAGS).
     """
     return ExportOptions(
         exiftool=True,
-        exiftool_flags=["-m"],
+        exiftool_flags=["-m", *STALE_XMP_DATE_TAGS],
         convert_to_jpeg=convert_to_jpeg,
         edited=edited,
         live_photo=True,

@@ -28,8 +28,13 @@ RAW_SUFFIXES = {".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".raf", ".rw2", 
 NON_MEDIA_SUFFIXES = {".xmp", ".json", ".txt", ".aae", ".md"}
 DATE_TOLERANCE_SECONDS = 1
 GPS_TOLERANCE_DEGREES = 1e-4
+# XMP date tags that would outrank the baked EXIF date when the file is imported (Step 2
+# deletes these; a file that still has one imports with the wrong date).
+COMPETING_XMP_DATE_TAGS = ["XMP-exif:DateTimeOriginal", "XMP-exif:DateTimeDigitized",
+                           "XMP-xmp:CreateDate", "XMP-xmp:ModifyDate", "XMP-photoshop:DateCreated"]
 EXIFTOOL_TAGS = ["-DateTimeOriginal", "-OffsetTimeOriginal", "-QuickTime:CreateDate",
-                 "-Composite:GPSLatitude", "-Composite:GPSLongitude", "-Keys:GPSCoordinates"]
+                 "-Composite:GPSLatitude", "-Composite:GPSLongitude", "-Keys:GPSCoordinates",
+                 *(f"-{tag}" for tag in COMPETING_XMP_DATE_TAGS)]
 
 
 def parse_exif_datetime(value):
@@ -75,6 +80,9 @@ def compare(photo, tags):
             problems.append(f"DateTimeOriginal {got} != {want}")
         if tags.get("OffsetTimeOriginal") != offset_string(photo.date):
             problems.append(f"OffsetTimeOriginal {tags.get('OffsetTimeOriginal')} != {offset_string(photo.date)}")
+    competing = [tag for tag in COMPETING_XMP_DATE_TAGS if tags.get(tag)]
+    if competing:
+        problems.append(f"file still carries XMP date tag(s) that outrank EXIF on import: {', '.join(competing)}")
     lat, lon = file_gps(tags)
     if photo.latitude is not None:
         if lat is None or abs(lat - photo.latitude) > GPS_TOLERANCE_DEGREES or abs(lon - photo.longitude) > GPS_TOLERANCE_DEGREES:

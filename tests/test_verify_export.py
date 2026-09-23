@@ -41,6 +41,29 @@ class ComparePhotoTests(unittest.TestCase):
         self.assertTrue(any("DateTimeOriginal" in p for p in verify.compare(photo(), tags)))
 
 
+class CompetingXmpDateTests(unittest.TestCase):
+    """A leftover XMP date outranks EXIF on import, so the file must carry only one date."""
+
+    def test_xmp_date_alongside_correct_exif_is_a_problem(self):
+        tags = {"DateTimeOriginal": "2010:01:10 07:22:45", "OffsetTimeOriginal": "-03:00",
+                "GPSLatitude": -29.2471, "GPSLongitude": -71.4677,
+                "XMP-exif:DateTimeOriginal": "2010:01:10 10:22:45Z"}
+        problems = verify.compare(photo(), tags)
+        self.assertTrue(any("XMP" in p for p in problems), problems)
+
+    def test_every_competing_xmp_date_tag_is_detected(self):
+        for tag in ("XMP-exif:DateTimeOriginal", "XMP-exif:DateTimeDigitized",
+                    "XMP-xmp:CreateDate", "XMP-xmp:ModifyDate", "XMP-photoshop:DateCreated"):
+            tags = {"DateTimeOriginal": "2010:01:10 07:22:45", "OffsetTimeOriginal": "-03:00",
+                    "GPSLatitude": -29.2471, "GPSLongitude": -71.4677, tag: "2001:01:01 00:00:00"}
+            self.assertTrue(any("XMP" in p for p in verify.compare(photo(), tags)), tag)
+
+    def test_file_without_xmp_dates_is_fine(self):
+        tags = {"DateTimeOriginal": "2010:01:10 07:22:45", "OffsetTimeOriginal": "-03:00",
+                "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        self.assertEqual(verify.compare(photo(), tags), [])
+
+
 class CompareVideoTests(unittest.TestCase):
     def test_video_create_date_is_compared_in_utc(self):
         # 07:22:45 at -03:00 is 10:22:45 UTC, which is what QuickTime:CreateDate holds.
