@@ -67,15 +67,18 @@ class CompetingXmpDateTests(unittest.TestCase):
 class CompareVideoTests(unittest.TestCase):
     def test_video_create_date_is_compared_in_utc(self):
         # 07:22:45 at -03:00 is 10:22:45 UTC, which is what QuickTime:CreateDate holds.
-        tags = {"QuickTime:CreateDate": "2010:01:10 10:22:45", "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        tags = {"QuickTime:CreateDate": "2010:01:10 10:22:45", "Keys:CreationDate": "2010:01:10 07:22:45-03:00",
+                "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
         self.assertEqual(verify.compare(photo(ismovie=True), tags), [])
 
     def test_video_with_local_time_in_create_date_is_reported(self):
-        tags = {"QuickTime:CreateDate": "2010:01:10 07:22:45", "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        tags = {"QuickTime:CreateDate": "2010:01:10 07:22:45", "Keys:CreationDate": "2010:01:10 07:22:45-03:00",
+                "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
         self.assertTrue(any("CreateDate" in p for p in verify.compare(photo(ismovie=True), tags)))
 
     def test_video_gps_can_come_from_keys_gpscoordinates(self):
-        tags = {"QuickTime:CreateDate": "2010:01:10 10:22:45", "GPSCoordinates": "-29.2471 -71.4677 0"}
+        tags = {"QuickTime:CreateDate": "2010:01:10 10:22:45", "Keys:CreationDate": "2010:01:10 07:22:45-03:00",
+                "GPSCoordinates": "-29.2471 -71.4677 0"}
         self.assertEqual(verify.compare(photo(ismovie=True), tags), [])
 
 
@@ -102,3 +105,29 @@ class MainFileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VideoTimezoneTagTests(unittest.TestCase):
+    """A video with no Keys:CreationDate imports showing the Mac's timezone, not its own."""
+
+    def video(self):
+        return photo(ismovie=True)
+
+    def test_missing_keys_creationdate_is_a_problem(self):
+        tags = {"QuickTime:CreateDate": "2010:01:10 10:22:45", "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        self.assertTrue(any("CreationDate" in p for p in verify.compare(self.video(), tags)))
+
+    def test_keys_creationdate_with_the_wrong_offset_is_a_problem(self):
+        tags = {"QuickTime:CreateDate": "2010:01:10 10:22:45", "Keys:CreationDate": "2010:01:10 10:22:45+00:00",
+                "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        self.assertTrue(any("CreationDate" in p for p in verify.compare(self.video(), tags)))
+
+    def test_matching_keys_creationdate_is_fine(self):
+        tags = {"QuickTime:CreateDate": "2010:01:10 10:22:45", "Keys:CreationDate": "2010:01:10 07:22:45-03:00",
+                "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        self.assertEqual(verify.compare(self.video(), tags), [])
+
+    def test_stills_are_not_asked_for_a_quicktime_tag(self):
+        tags = {"DateTimeOriginal": "2010:01:10 07:22:45", "OffsetTimeOriginal": "-03:00",
+                "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
+        self.assertEqual(verify.compare(photo(), tags), [])

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 import sys
 import argparse
+import subprocess
 from pathlib import Path
 from osxphotos import ExportOptions, PhotoExporter
 from pipeline_common import (REPORT_FILENAME, export_destination, file_to_export, clear_export_folder,
-                             format_report, require_exiftool, load_photosdb, add_export_arguments)
+                             format_report, require_exiftool, load_photosdb, add_export_arguments,
+                             video_creationdate_args)
 
 
 # Image formats exiftool can't write date/GPS into; osxphotos converts them to JPEG on export
@@ -153,6 +155,13 @@ def main():
 
         for entry in results.exiftool_warning:
             print(f"    exiftool warning - {_format_error_entry(entry)}")
+
+        # Photos reads a video's timezone from Keys:CreationDate, which osxphotos only updates
+        # when the file already has one; write it explicitly so old QuickTime files get it too.
+        tz_args = video_creationdate_args(photo)
+        if tz_args and results.exported:
+            subprocess.run(["exiftool", "-m", "-overwrite_original", *tz_args, *results.exported],
+                           capture_output=True, text=True)
 
         problems = export_problems(results)
         if problems:

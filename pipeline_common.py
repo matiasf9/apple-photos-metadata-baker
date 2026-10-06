@@ -1,6 +1,7 @@
 """Constants and helpers shared by the pipeline steps (the numbered scripts can't import each other)."""
 import re
 import sys
+import datetime
 import shutil
 
 # Written by Step 2 at the root of the export directory when some photos could not be baked;
@@ -96,6 +97,26 @@ def remove_from_report(text, fixed_uuids):
 
 
 # --- Setup shared by the steps that read the library and run exiftool.
+
+def video_creationdate_args(photo):
+    """
+    exiftool args writing Keys:CreationDate for a video, or [] for anything else.
+
+    Photos reads a video's *timezone* from Keys:CreationDate; QuickTime:CreateDate is UTC and
+    carries none. Videos whose original has no Keys atom (iPhone 4 era and older cameras)
+    therefore imported showing the Mac's local timezone instead of the photo's, even though
+    the instant was right. osxphotos only updates the tag when the file already has one, so
+    the pipeline writes it explicitly.
+    """
+    if not getattr(photo, "ismovie", False) or not photo.date:
+        return []
+    offset = photo.date.utcoffset() or datetime.timedelta(0)
+    total = int(offset.total_seconds())
+    sign = "+" if total >= 0 else "-"
+    total = abs(total)
+    stamp = photo.date.strftime("%Y:%m:%d %H:%M:%S")
+    return [f"-Keys:CreationDate={stamp}{sign}{total // 3600:02d}:{(total % 3600) // 60:02d}"]
+
 
 def require_exiftool():
     from osxphotos.exiftool import get_exiftool_path

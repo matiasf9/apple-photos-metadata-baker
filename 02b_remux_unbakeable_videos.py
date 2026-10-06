@@ -24,7 +24,8 @@ from osxphotos import ExportOptions, PhotoExporter
 from osxphotos.exiftool import exiftool_can_write
 from osxphotos.exifwriter import ExifWriter, ExifOptions
 from pipeline_common import (REPORT_FILENAME, export_destination, file_to_export, clear_export_folder,
-                             remove_from_report, require_exiftool, load_photosdb, add_export_arguments)
+                             remove_from_report, require_exiftool, load_photosdb, add_export_arguments,
+                             video_creationdate_args)
 
 # Codecs a QuickTime container can hold as-is and that Photos / Google Photos play back.
 # Anything else (MPEG-1, MPEG-4 part 2 / DivX, MP2 audio, ...) is re-encoded.
@@ -163,7 +164,8 @@ def main():
                 clear_export_folder(dest)
                 dest.mkdir()
                 remux_to_mov(src, target, plan.args)
-            warnings, errors = ExifWriter(photo).write_exif_data(target, ExifOptions(exiftool_flags=["-m"]))
+            warnings, errors = ExifWriter(photo).write_exif_data(
+                target, ExifOptions(exiftool_flags=["-m", *video_creationdate_args(photo)]))
             if errors:
                 raise RuntimeError(f"exiftool: {errors}")
             if warnings:

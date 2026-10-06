@@ -32,7 +32,7 @@ GPS_TOLERANCE_DEGREES = 1e-4
 # deletes these; a file that still has one imports with the wrong date).
 COMPETING_XMP_DATE_TAGS = ["XMP-exif:DateTimeOriginal", "XMP-exif:DateTimeDigitized",
                            "XMP-xmp:CreateDate", "XMP-xmp:ModifyDate", "XMP-photoshop:DateCreated"]
-EXIFTOOL_TAGS = ["-DateTimeOriginal", "-OffsetTimeOriginal", "-QuickTime:CreateDate",
+EXIFTOOL_TAGS = ["-DateTimeOriginal", "-OffsetTimeOriginal", "-QuickTime:CreateDate", "-Keys:CreationDate",
                  "-Composite:GPSLatitude", "-Composite:GPSLongitude", "-Keys:GPSCoordinates",
                  *(f"-{tag}" for tag in COMPETING_XMP_DATE_TAGS)]
 
@@ -73,6 +73,11 @@ def compare(photo, tags):
         want = photo.date.astimezone(datetime.timezone.utc).replace(tzinfo=None)
         if got is None or abs((got - want).total_seconds()) > DATE_TOLERANCE_SECONDS:
             problems.append(f"QuickTime:CreateDate {got} != {want} (UTC)")
+        # Photos takes a video's timezone from Keys:CreationDate; without it the import shows
+        # the importing Mac's timezone instead of the photo's.
+        expected_keys = f"{photo.date.strftime('%Y:%m:%d %H:%M:%S')}{offset_string(photo.date)}"
+        if str(tags.get("Keys:CreationDate") or "").strip() != expected_keys:
+            problems.append(f"Keys:CreationDate {tags.get('Keys:CreationDate')!r} != {expected_keys!r}")
     else:
         got = parse_exif_datetime(tags.get("DateTimeOriginal"))
         want = photo.date.replace(tzinfo=None)

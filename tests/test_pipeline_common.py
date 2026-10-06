@@ -1,3 +1,4 @@
+import datetime
 import unittest
 from types import SimpleNamespace
 
@@ -31,3 +32,29 @@ class ReportRoundTripTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VideoCreationDateArgsTests(unittest.TestCase):
+    """Photos reads a video's timezone from Keys:CreationDate. Old QuickTime files (iPhone 4
+    era) have no Keys atom at all, so Photos fell back to the Mac's timezone on import."""
+
+    def video(self, dt):
+        return SimpleNamespace(ismovie=True, date=dt)
+
+    def test_writes_keys_creationdate_with_the_photos_offset(self):
+        dt = datetime.datetime(2011, 7, 10, 17, 0, 4, tzinfo=datetime.timezone(datetime.timedelta(hours=-4)))
+        self.assertEqual(
+            common.video_creationdate_args(self.video(dt)),
+            ["-Keys:CreationDate=2011:07:10 17:00:04-04:00"],
+        )
+
+    def test_positive_offset_is_formatted_with_a_plus(self):
+        dt = datetime.datetime(2012, 3, 4, 9, 30, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=2)))
+        self.assertEqual(common.video_creationdate_args(self.video(dt)), ["-Keys:CreationDate=2012:03:04 09:30:00+02:00"])
+
+    def test_stills_get_no_quicktime_tag(self):
+        dt = datetime.datetime(2012, 3, 4, 9, 30, tzinfo=datetime.timezone.utc)
+        self.assertEqual(common.video_creationdate_args(SimpleNamespace(ismovie=False, date=dt)), [])
+
+    def test_video_without_a_date_gets_nothing(self):
+        self.assertEqual(common.video_creationdate_args(self.video(None)), [])
