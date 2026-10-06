@@ -131,3 +131,31 @@ class VideoTimezoneTagTests(unittest.TestCase):
         tags = {"DateTimeOriginal": "2010:01:10 07:22:45", "OffsetTimeOriginal": "-03:00",
                 "GPSLatitude": -29.2471, "GPSLongitude": -71.4677}
         self.assertEqual(verify.compare(photo(), tags), [])
+
+
+class NormalizeTagsTests(unittest.TestCase):
+    """exiftool -j drops group prefixes, so group-qualified lookups silently saw None.
+    The verifier now reads with -G1 and normalizes those keys."""
+
+    def test_group_qualified_keys_are_kept_as_is(self):
+        out = verify.normalize_tags({"Keys:CreationDate": "2011:07:10 17:00:04-04:00"})
+        self.assertEqual(out["Keys:CreationDate"], "2011:07:10 17:00:04-04:00")
+
+    def test_exif_group_names_are_mapped_to_bare_tag_names(self):
+        out = verify.normalize_tags({"ExifIFD:DateTimeOriginal": "2010:01:10 07:22:45",
+                                     "ExifIFD:OffsetTimeOriginal": "-03:00"})
+        self.assertEqual(out["DateTimeOriginal"], "2010:01:10 07:22:45")
+        self.assertEqual(out["OffsetTimeOriginal"], "-03:00")
+
+    def test_an_xmp_date_does_not_overwrite_the_exif_one(self):
+        out = verify.normalize_tags({"ExifIFD:DateTimeOriginal": "2010:01:10 07:22:45",
+                                     "XMP-exif:DateTimeOriginal": "2001:01:01 00:00:00"})
+        self.assertEqual(out["DateTimeOriginal"], "2010:01:10 07:22:45")
+        self.assertEqual(out["XMP-exif:DateTimeOriginal"], "2001:01:01 00:00:00")
+
+    def test_composite_gps_is_available_unqualified(self):
+        out = verify.normalize_tags({"Composite:GPSLatitude": -29.2471, "Composite:GPSLongitude": -71.4677})
+        self.assertEqual((out["GPSLatitude"], out["GPSLongitude"]), (-29.2471, -71.4677))
+
+    def test_sourcefile_is_preserved(self):
+        self.assertEqual(verify.normalize_tags({"SourceFile": "/e/a.jpg"})["SourceFile"], "/e/a.jpg")

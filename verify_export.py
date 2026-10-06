@@ -110,6 +110,29 @@ def main_file(files, is_video):
     return candidates[0] if len(candidates) == 1 else None
 
 
+# exiftool -G1 reports EXIF tags under their IFD group; the checks below use the bare names.
+EXIF_GROUPS = ("ExifIFD", "IFD0", "IFD1", "Composite", "ItemList", "QuickTime")
+
+
+def normalize_tags(entry):
+    """
+    Map one exiftool -G1 JSON record to the keys compare() uses.
+
+    Group-qualified keys (Keys:CreationDate, XMP-exif:DateTimeOriginal, QuickTime:CreateDate)
+    are kept verbatim so each authority can be checked separately; EXIF/Composite tags are
+    also exposed under their bare name. Without -G1, exiftool collapses same-named tags from
+    different groups into one key, which made these lookups silently return None.
+    """
+    tags = {}
+    for key, value in entry.items():
+        tags[key] = value
+        if ":" in key:
+            group, _, name = key.partition(":")
+            if group in EXIF_GROUPS and name not in tags:
+                tags[name] = value
+    return tags
+
+
 def read_tags(paths):
     if not paths:
         return {}
@@ -117,10 +140,10 @@ def read_tags(paths):
         f.write("\n".join(str(p) for p in paths))
         argfile = f.name
     try:
-        res = subprocess.run(["exiftool", "-j", "-n", "-m", *EXIFTOOL_TAGS, "-@", argfile], capture_output=True, text=True)
+        res = subprocess.run(["exiftool", "-j", "-G1", "-n", "-m", *EXIFTOOL_TAGS, "-@", argfile], capture_output=True, text=True)
     finally:
         os.unlink(argfile)
-    return {os.path.abspath(e["SourceFile"]): e for e in json.loads(res.stdout or "[]")}
+    return {os.path.abspath(e["SourceFile"]): normalize_tags(e) for e in json.loads(res.stdout or "[]")}
 
 
 def main():
