@@ -142,7 +142,8 @@ def main():
     failures = []
 
     # Field changes, photo by photo.
-    for i, (k, ch) in enumerate(changes.items(), 1):
+    field_changes = {k: ch for k, ch in changes.items() if set(ch) - {"albums"}}
+    for i, (k, ch) in enumerate(field_changes.items(), 1):
         try:
             photo = photoscript.Photo(k)
             if ch.get("favorite"):
@@ -155,8 +156,8 @@ def main():
                 photo.description = ch["description"]
         except Exception as e:
             failures.append(f"{k}: {e}")
-        if i % 500 == 0:
-            print(f"  fields: {i}/{len(changes)}")
+        if i % 25 == 0 or i == len(field_changes):
+            print(f"  fields: {i}/{len(field_changes)}")
 
     # Album membership, one AppleScript add per album and chunk.
     by_album = collections.defaultdict(list)

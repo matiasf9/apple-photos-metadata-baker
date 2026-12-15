@@ -100,6 +100,19 @@ Import the baked files back into Photos.app under a new album `"Mismatched_Metad
 ```
 Files are imported in batches that never separate a Live Photo's still from its video, so Photos pairs them again. Photos' own duplicate check is turned off for these imports — every baked file is pixel-identical to the original it replaces, so that check would either block on a "duplicate item" sheet or reject whole batches with "Unknown error". Re-run safety comes from the script instead: it skips photos already in the album (matched by original filename **and** size, so same-named photos aren't confused), checks what Photos reports back after every batch, retries anything missing one photo at a time, and exits non-zero listing whatever Photos still refused.
 
+### Step 4: Carry over library-only info
+Albums, favorites, keywords and real captions live only in the Photos library, not in the file, so the re-imported copies start without them. This copies them from each original to its copy (only adds; re-runnable; `--dry-run` must report 0 afterwards). Named faces can't be set by script.
+```bash
+./venv/bin/python 04_carry_over_library_info.py
+```
+
+### Step 5: Stage the deletion (deletes nothing)
+Fills `_DELETE_originals` (originals whose copy is lossless) and `_REVIEW_quality` (originals whose copy was re-encoded, converted from BMP/GIF, or flattened from an edit — keep these unless you decide otherwise), and verifies that neither they nor `_pipeline_test` contain a copy you are keeping. Back up first: `osxphotos export <dir> --album Mismatched_Metadata --directory "{uuid}" --sidecar json --download-missing`.
+```bash
+./venv/bin/python 05_stage_deletion.py
+```
+Then delete `_DELETE_originals` and `_pipeline_test` in Photos (⌘A, ⌘⌫). If Photos shows a "What's New" screen after a macOS update, dismiss it first — it silently blocks every AppleScript call.
+
 ---
 
 ## 🧹 Verification & Cleanup
