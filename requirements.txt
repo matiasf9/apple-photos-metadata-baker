@@ -1,2 +1,2 @@
-osxphotos==0.76.1
-photoscript==0.5.3
+osxphotos==0.78.3
+photoscript==0.6.1
