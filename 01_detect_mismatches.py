@@ -4,6 +4,7 @@ import math
 import argparse
 import osxphotos
 import photoscript
+from pipeline_common import SOURCE_ALBUM
 
 # Photos stores "no location" as -180.0 in the database (osxphotos treats it the same way).
 NO_LOCATION_SENTINEL = -180.0
@@ -284,7 +285,7 @@ def main():
         print("No mismatched photos found. Nothing to do!")
         return
 
-    # Add to "Mismatched_Metadata" album
+    # Add to the source album
     print("Connecting to Photos.app via AppleScript...")
     try:
         photoslib = photoscript.PhotosLibrary()
@@ -292,12 +293,12 @@ def main():
 
         # Check if the album exists, or create it
         album_names = [a.name for a in photoslib.albums()]
-        if "Mismatched_Metadata" in album_names:
-            album = photoslib.album("Mismatched_Metadata")
-            print("Using existing album 'Mismatched_Metadata'.")
+        if SOURCE_ALBUM in album_names:
+            album = photoslib.album(SOURCE_ALBUM)
+            print(f"Using existing album '{SOURCE_ALBUM}'.")
         else:
-            album = photoslib.create_album("Mismatched_Metadata")
-            print("Created new album 'Mismatched_Metadata'.")
+            album = photoslib.create_album(SOURCE_ALBUM)
+            print(f"Created new album '{SOURCE_ALBUM}'.")
 
         print("Adding mismatched photos to the album...")
         by_uuid = {p.uuid: p for p in mismatches}
@@ -311,7 +312,7 @@ def main():
         sys.exit(1)
 
     tagged = len(mismatches) - len(not_added)
-    print(f"Tagged {tagged}/{len(mismatches)} photos in Photos.app album 'Mismatched_Metadata'.")
+    print(f"Tagged {tagged}/{len(mismatches)} photos in Photos.app album '{SOURCE_ALBUM}'.")
     if not_added:
         print(f"\nERROR: Photos refused to add {len(not_added)} photo(s) to the album even individually:", file=sys.stderr)
         for u in not_added:

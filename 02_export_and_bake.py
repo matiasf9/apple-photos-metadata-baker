@@ -1,17 +1,29 @@
 #!/usr/bin/env python3
 import sys
-import shutil
 import argparse
+import subprocess
 from pathlib import Path
-import osxphotos
 from osxphotos import ExportOptions, PhotoExporter
-from osxphotos.exiftool import get_exiftool_path
-from pipeline_common import REPORT_FILENAME
+from pipeline_common import (REPORT_FILENAME, export_destination, file_to_export, clear_export_folder,
+                             format_report, require_exiftool, load_photosdb, add_export_arguments,
+                             video_creationdate_args)
 
 
 # Image formats exiftool can't write date/GPS into; osxphotos converts them to JPEG on export
 # (CoreImage, full quality) so the metadata can be baked. Videos have no such path.
 CONVERT_TO_JPEG_SUFFIXES = {".bmp", ".gif"}
+
+# Legacy XMP blocks (Picasa/Photoshop era) carry their own date, which Photos and other
+# consumers prefer over EXIF on import - on a real library 228 photos came back with the XMP
+# date instead of the baked one, one of them 19 years off. exiftool applies these deletions in
+# the same pass that writes the correct EXIF, so the file is left with one authoritative date.
+STALE_XMP_DATE_TAGS = [
+    "-XMP-exif:DateTimeOriginal=",
+    "-XMP-exif:DateTimeDigitized=",
+    "-XMP-xmp:CreateDate=",
+    "-XMP-xmp:ModifyDate=",
+    "-XMP-photoshop:DateCreated=",
+]
 
 
 def needs_jpeg_conversion(path):
@@ -23,23 +35,26 @@ def build_export_options(force_download, timeout, edited=False, convert_to_jpeg=
     Export the photo's file (plus Live Photo video and RAW pair) and have osxphotos bake the
     database metadata straight into it with exiftool. `edited` selects the edited rendition
     Photos rendered (crops, filters, retouches, trims) instead of the untouched original, so
-    a photo the user edited reaches Google Photos with its edits *and* the fixed metadata. osxphotos writes the adjusted date/time,
+    a photo the user edited reaches Google Photos with its edits *and* the fixed metadata.
+
+    osxphotos writes the adjusted date/time,
     UTC offset and GPS to the tags consumers actually read (EXIF:DateTimeOriginal,
     EXIF:OffsetTimeOriginal, EXIF:GPSLatitude/Longitude(+Ref), and QuickTime:CreateDate /
     GPSCoordinates for videos), so no sidecar round-trip is needed.
 
     overwrite=True keeps re-runs idempotent instead of producing "IMG_1234 (1).JPG" duplicates
-    that Step 3 would import twice.
+    that Step 4 would import twice.
 
     download_missing only fetches originals that aren't on disk (via Photos.app); everything
     else is still a plain filesystem export.
 
     exiftool -m: ignore *minor* errors (e.g. corrupt MakerNotes in old camera JPEGs) instead
-    of refusing to write the date/GPS at all.
+    of refusing to write the date/GPS at all. The -XMP-...= flags delete stale XMP date tags
+    in the same pass (see STALE_XMP_DATE_TAGS).
     """
     return ExportOptions(
         exiftool=True,
-        exiftool_flags=["-m"],
+        exiftool_flags=["-m", *STALE_XMP_DATE_TAGS],
         convert_to_jpeg=convert_to_jpeg,
         edited=edited,
         live_photo=True,
@@ -48,33 +63,6 @@ def build_export_options(force_download, timeout, edited=False, convert_to_jpeg=
         download_missing=force_download,
         timeout=timeout,
     )
-
-
-def export_destination(export_root, photo):
-    """
-    Each photo gets its own folder, named by its Photos UUID. Original filenames collide
-    constantly in a Photos library (IMG_0001.JPG from several devices, WhatsApp, camera-roll
-    rollovers), and a flat folder with overwrite=True would silently replace one photo's
-    export with another's - which Step 3 would then never import while the cleanup step
-    deletes the original. Per-photo folders keep the original filename intact and keep a Live
-    Photo's still + video (and RAW pair) together.
-    """
-    return export_root / photo.uuid
-
-
-def file_to_export(photo):
-    """
-    Which rendition Step 2 exports for this photo and where it lives on disk.
-
-    Returns ("original" | "edited", path-or-None). None means the file isn't downloaded
-    locally (iCloud "Optimize Mac Storage", or an edit Photos hasn't rendered locally), so a
-    plain filesystem export can't work and the photo must be skipped or force-downloaded.
-    """
-    if photo.hasadjustments:
-        return ("edited", photo.path_edited or None)
-    if photo.ismissing:
-        return ("original", None)
-    return ("original", photo.path or None)
 
 
 def _format_error_entry(entry):
@@ -106,55 +94,20 @@ def export_problems(results):
     return problems
 
 
-def clear_export_folder(folder):
-    """
-    Remove a photo's export folder. Used before every export so a re-run rebuilds the folder
-    from scratch (overwrite=True only replaces same-named files, so e.g. a BMP converted to
-    JPEG on a later run would otherwise sit next to the stale BMP), and after a failure so
-    export_temp/ only ever holds files whose metadata was actually baked: Step 3 imports
-    everything in it and the cleanup step deletes the originals afterwards.
-    """
-    shutil.rmtree(folder, ignore_errors=True)
-
-
 def main():
     default_export_dir = Path(__file__).parent / "export_temp"
 
     parser = argparse.ArgumentParser(description="Export mismatched photos and bake metadata using exiftool.")
-    parser.add_argument("--album", type=str, default="Mismatched_Metadata", help="Name of the Photos album to export from.")
-    parser.add_argument("--export-dir", type=str, default=str(default_export_dir), help="Directory to export photos to.")
-    parser.add_argument(
-        "--force-download",
-        action="store_true",
-        help=(
-            "For photos not yet downloaded from iCloud (e.g. 'Optimize Mac Storage' is on), "
-            "ask Photos.app to download the original before exporting instead of skipping it. "
-            "Slower (uses AppleScript per missing photo) and can stall if iCloud is slow/offline."
-        ),
-    )
-    parser.add_argument(
-        "--download-timeout",
-        type=int,
-        default=120,
-        help="Timeout in seconds to wait for each iCloud download when --force-download is used.",
-    )
+    add_export_arguments(parser, default_export_dir)
     args = parser.parse_args()
 
-    try:
-        get_exiftool_path()
-    except FileNotFoundError:
-        print("Error: exiftool is not installed or not in PATH (brew install exiftool).", file=sys.stderr)
-        sys.exit(1)
+    require_exiftool()
 
     export_path = Path(args.export_dir).resolve()
     export_path.mkdir(parents=True, exist_ok=True)
 
     print(f"Loading Apple Photos database to export from album '{args.album}'...")
-    try:
-        photosdb = osxphotos.PhotosDB()
-    except Exception as e:
-        print(f"Error loading Photos database: {e}", file=sys.stderr)
-        sys.exit(1)
+    photosdb = load_photosdb()
 
     photos = photosdb.photos(albums=[args.album])
     if not photos:
@@ -203,6 +156,13 @@ def main():
         for entry in results.exiftool_warning:
             print(f"    exiftool warning - {_format_error_entry(entry)}")
 
+        # Photos reads a video's timezone from Keys:CreationDate, which osxphotos only updates
+        # when the file already has one; write it explicitly so old QuickTime files get it too.
+        tz_args = video_creationdate_args(photo)
+        if tz_args and results.exported:
+            subprocess.run(["exiftool", "-m", "-overwrite_original", *tz_args, *results.exported],
+                           capture_output=True, text=True)
+
         problems = export_problems(results)
         if problems:
             for problem in problems:
@@ -220,19 +180,7 @@ def main():
 
     if skipped_missing or failed:
         print(f"\nWarning: {len(skipped_missing)} photo(s) skipped (not downloaded locally) and {len(failed)} photo(s) failed to export/bake.", file=sys.stderr)
-        with open(report_path, "w") as f:
-            f.write("These photos from the source album were NOT successfully exported/baked.\n")
-            f.write(f"Do not delete them from the '{args.album}' album until resolved,\n")
-            f.write("or you will lose their manually-edited metadata permanently.\n")
-            f.write("Their export folders were removed so Step 3 won't re-import un-baked files.\n\n")
-            f.write("Skipped (not downloaded from iCloud):\n")
-            for p in skipped_missing:
-                f.write(f"  {p.filename} (UUID: {p.uuid})\n")
-            f.write("\nFailed during export/bake:\n")
-            for p, problems in failed:
-                f.write(f"  {p.filename} (UUID: {p.uuid})\n")
-                for problem in problems:
-                    f.write(f"      {problem}\n")
+        report_path.write_text(format_report(args.album, skipped_missing, failed))
         print(f"Details written to: {report_path}", file=sys.stderr)
 
     print(f"\n{exported_count}/{len(photos)} photo(s) exported and baked into per-photo folders under: {export_path}")
