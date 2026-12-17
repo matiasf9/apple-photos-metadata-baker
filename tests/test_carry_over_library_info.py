@@ -48,6 +48,14 @@ class PairingTest(unittest.TestCase):
         self.assertTrue(any("matched 2" in p for p in problems))
 
 
+class PipelineAlbumTest(unittest.TestCase):
+    def test_staging_and_temp_albums_are_never_carried_over(self):
+        for title in ("_DELETE_originals", "_REVIEW_quality", "_pipeline_test", "Mismatched_Metadata",
+                      "photoscript_20260921232634_RIUKwwlnka"):
+            self.assertTrue(step4.is_pipeline_album(title), title)
+        self.assertFalse(step4.is_pipeline_album("Summer 2009"))
+
+
 class ChangesTest(unittest.TestCase):
     def test_nothing_to_do(self):
         self.assertEqual(step4.changes_needed(photo("S"), photo("K"), set(), set()), {})

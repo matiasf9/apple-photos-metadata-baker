@@ -111,6 +111,8 @@ Fills `_DELETE_originals` (originals whose copy is lossless) and `_REVIEW_qualit
 ```bash
 ./venv/bin/python 05_stage_deletion.py
 ```
+Superseded copies left in the Fixed album by a re-generated file are added to `_pipeline_test`. Once you have compared the `_REVIEW_quality` copies with their originals (SSIM, frame count and timing) and backed up those originals, `--quality-verified` stages every original in `_DELETE_originals`; delete `_REVIEW_quality` first and re-run.
+
 Then delete `_DELETE_originals` and `_pipeline_test` in Photos (⌘A, ⌘⌫). If Photos shows a "What's New" screen after a macOS update, dismiss it first — it silently blocks every AppleScript call.
 
 ---

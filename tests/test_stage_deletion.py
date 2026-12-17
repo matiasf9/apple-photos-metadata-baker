@@ -20,6 +20,15 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(review, ["c", "d", "e", "f", "g"])
 
 
+    def test_quality_verified_stages_everything_for_deletion(self):
+        delete, review = step5.split_sources([src("a", "IMG.JPG"), src("c", "MOV1.3gp"), src("g", "x.jpg", edited=True)],
+                                             quality_verified=True)
+        self.assertEqual((delete, review), (["a", "c", "g"], []))
+
+    def test_stale_copies_are_fixed_album_members_that_are_not_keepers(self):
+        self.assertEqual(step5.stale_copies({"k1", "k2", "old", "d1"}, {"k1", "k2"}, {"d1"}), ["old"])
+
+
 class CheckTest(unittest.TestCase):
     def ok(self, **kw):
         args = dict(delete=["s1"], review=["s2"], discards=["d1"], sources=["s1", "s2"],

@@ -72,9 +72,12 @@ def plan_remux(video_codec, audio_codec):
         args = ["-c:v", "copy"]
     else:
         # crf 18 is visually lossless for these low-resolution sources; even dimensions are
-        # required by yuv420p, which is what every player expects.
+        # required by yuv420p, which is what every player expects. Phone 3GP clips are
+        # variable frame rate: without passthrough + the demuxer's time base, the .mov muxer
+        # forced a guessed constant rate, dropping and shifting frames against the audio.
         args = ["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p",
-                "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
+                "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                "-fps_mode", "passthrough", "-enc_time_base:v", "demux"]
     if audio_codec is None:
         args += ["-an"]
         audio_copied = True
@@ -123,6 +126,7 @@ def main():
     default_export_dir = Path(__file__).parent / "export_temp"
     parser = argparse.ArgumentParser(description="Remux AVI/MPG videos to .mov and bake their metadata (Step 2b).")
     add_export_arguments(parser, default_export_dir)
+    parser.add_argument("--uuid", action="append", help="Only redo these photos (repeatable).")
     args = parser.parse_args()
 
     for tool in ("ffmpeg", "ffprobe"):
@@ -140,6 +144,8 @@ def main():
     photosdb = load_photosdb()
 
     videos = [p for p in photosdb.photos(albums=[args.album]) if needs_remux(p)]
+    if args.uuid:
+        videos = [p for p in videos if p.uuid in set(args.uuid)]
     if not videos:
         print("No AVI/MPG/3GP videos to remux. Nothing to do!")
         return
@@ -165,14 +171,21 @@ def main():
                 dest.mkdir()
                 remux_to_mov(src, target, plan.args)
             warnings, errors = ExifWriter(photo).write_exif_data(
-                target, ExifOptions(exiftool_flags=["-m", *video_creationdate_args(photo)]))
+                target, ExifOptions(exiftool_flags=["-m"]))
             if errors:
                 raise RuntimeError(f"exiftool: {errors}")
             if warnings:
                 print(f"    exiftool warning - {warnings}")
-            check = subprocess.run(["exiftool", "-m", "-s3", "-QuickTime:CreateDate", str(target)], capture_output=True, text=True)
-            if not check.stdout.strip():
-                raise RuntimeError("QuickTime:CreateDate not present after write")
+            # Not via exiftool_flags: osxphotos splits each flag on whitespace, which breaks the
+            # "date time+offset" value apart. Same direct call Step 2 uses.
+            tz = subprocess.run(["exiftool", "-m", "-overwrite_original", *video_creationdate_args(photo), str(target)],
+                                capture_output=True, text=True)
+            if tz.returncode != 0:
+                raise RuntimeError(f"exiftool Keys:CreationDate: {tz.stderr.strip()}")
+            check = subprocess.run(["exiftool", "-m", "-s3", "-QuickTime:CreateDate", "-Keys:CreationDate", str(target)],
+                                   capture_output=True, text=True)
+            if len(check.stdout.strip().splitlines()) < 2:
+                raise RuntimeError(f"QuickTime:CreateDate / Keys:CreationDate not present after write: {check.stdout!r}")
         except Exception as e:
             print(f"    FAILED: {e}", file=sys.stderr)
             clear_export_folder(dest)

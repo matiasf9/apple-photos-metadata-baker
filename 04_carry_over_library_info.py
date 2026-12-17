@@ -22,7 +22,13 @@ from pathlib import Path
 SOURCE_ALBUM = "Mismatched_Metadata"
 FIXED_ALBUM = "Mismatched_Metadata_Fixed"
 DISCARD_ALBUM = "_pipeline_test"
-PIPELINE_ALBUMS = {SOURCE_ALBUM, FIXED_ALBUM, DISCARD_ALBUM}
+# Albums this pipeline creates. Never carried over: copying "_DELETE_originals" membership to
+# the copies would stage the keepers for deletion together with the originals.
+PIPELINE_ALBUMS = {SOURCE_ALBUM, FIXED_ALBUM, DISCARD_ALBUM, "_DELETE_originals", "_REVIEW_quality"}
+
+
+def is_pipeline_album(title):
+    return title in PIPELINE_ALBUMS or (title or "").startswith("photoscript_")
 
 
 def _key(name):
@@ -97,7 +103,7 @@ def plan(photosdb, export_root):
     by_uuid = {p.uuid: p for p in keepers}
 
     def user_albums(p):
-        return {a.uuid for a in p.album_info if a.title not in PIPELINE_ALBUMS}
+        return {a.uuid for a in p.album_info if not is_pipeline_album(a.title)}
 
     changes = {}
     for s, k in pairs.items():

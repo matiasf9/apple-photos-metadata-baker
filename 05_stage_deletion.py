@@ -30,11 +30,18 @@ def is_lossless_copy(src):
     return Path(src.original_filename).suffix.lower() not in LOSSY_EXTENSIONS
 
 
-def split_sources(sources):
+def split_sources(sources, quality_verified=False):
+    """quality_verified: the non-lossless copies were checked against their originals and accepted."""
     delete, review = [], []
     for p in sources:
-        (delete if is_lossless_copy(p) else review).append(p.uuid)
+        (delete if quality_verified or is_lossless_copy(p) else review).append(p.uuid)
     return sorted(delete), sorted(review)
+
+
+def stale_copies(fixed_uuids, keeper_uuids, discard_uuids):
+    """Copies in the Fixed album that are neither a current keeper nor already discarded:
+    earlier imports a re-generated file has since replaced."""
+    return sorted(set(fixed_uuids) - set(keeper_uuids) - set(discard_uuids))
 
 
 def check_staging(delete, review, discards, sources, keepers, pairs):
@@ -62,6 +69,8 @@ def main():
     parser = argparse.ArgumentParser(description="Stage originals for deletion (nothing is deleted).")
     parser.add_argument("--export-dir", default=str(Path(__file__).parent / "export_temp"))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--quality-verified", action="store_true",
+                        help="Stage the non-lossless originals for deletion too (only after comparing their copies).")
     args = parser.parse_args()
 
     import importlib.util
@@ -74,18 +83,27 @@ def main():
         db = load_photosdb()
         sources, pairs, problems, changes, _ = step4.plan(db, args.export_dir)
         discards = {p.uuid for p in db.photos(albums=[step4.DISCARD_ALBUM])}
-        staged = {name: {p.uuid for p in db.photos(albums=[name])} for name in (DELETE_ALBUM, REVIEW_ALBUM)}
-        return sources, pairs, problems, changes, discards, staged
+        fixed = {p.uuid for p in db.photos(albums=[step4.FIXED_ALBUM])}
+        # album_info lists only live albums; photos(albums=...) also matches albums you deleted.
+        staged = {name: {p.uuid for a in db.album_info if a.title == name for p in a.photos}
+                  for name in (DELETE_ALBUM, REVIEW_ALBUM)}
+        return sources, pairs, problems, changes, discards, fixed, staged
 
     print("Loading Photos database...")
-    sources, pairs, problems, changes, discards, staged = state()
+    sources, pairs, problems, changes, discards, fixed, staged = state()
     if problems or changes:
         print(f"ERROR: run Step 4 first ({len(problems)} pairing problem(s), {len(changes)} copies still missing info).",
               file=sys.stderr)
         sys.exit(1)
-    delete, review = split_sources(sources.values())
-    problems = check_staging(delete, review, discards, sources, pairs.values(), pairs)
-    print(f"To delete: {len(delete)}  To review: {len(review)}  Discards in {step4.DISCARD_ALBUM}: {len(discards)}")
+    delete, review = split_sources(sources.values(), args.quality_verified)
+    stale = stale_copies(fixed, pairs.values(), discards)
+    problems = check_staging(delete, review, discards | set(stale), sources, pairs.values(), pairs)
+    for name, want in ((DELETE_ALBUM, delete), (REVIEW_ALBUM, review)):
+        extra = staged[name] - set(want)
+        if extra:
+            problems.append(f"{name} holds {len(extra)} photo(s) it should not (delete the album and re-run)")
+    print(f"To delete: {len(delete)}  To review: {len(review)}  Discards in {step4.DISCARD_ALBUM}: "
+          f"{len(discards)} + {len(stale)} superseded copies to add")
     if problems:
         print("ERROR: " + "; ".join(problems), file=sys.stderr)
         sys.exit(1)
@@ -94,7 +112,10 @@ def main():
 
     import photoscript
     lib = photoscript.PhotosLibrary()
-    for name, uuids in ((DELETE_ALBUM, delete), (REVIEW_ALBUM, review)):
+    staged[step4.DISCARD_ALBUM] = discards
+    for name, uuids in ((DELETE_ALBUM, delete), (REVIEW_ALBUM, review), (step4.DISCARD_ALBUM, stale)):
+        if not uuids:
+            continue
         album = lib.album(name) or lib.create_album(name)
         todo = [u for u in uuids if u not in staged[name]]
         for i in range(0, len(todo), 50):
@@ -102,12 +123,14 @@ def main():
             print(f"  {name}: {min(i + 50, len(todo))}/{len(todo)}")
 
     print("Re-reading the library to verify...")
-    sources, pairs, _, _, discards, staged = state()
+    sources, pairs, _, _, discards, fixed, staged = state()
     bad = []
     if staged[DELETE_ALBUM] != set(delete):
         bad.append(f"{DELETE_ALBUM} has {len(staged[DELETE_ALBUM])} photos, expected {len(delete)}")
     if staged[REVIEW_ALBUM] != set(review):
         bad.append(f"{REVIEW_ALBUM} has {len(staged[REVIEW_ALBUM])} photos, expected {len(review)}")
+    if stale_copies(fixed, pairs.values(), discards):
+        bad.append("some superseded copies are not in the discard album")
     bad += check_staging(staged[DELETE_ALBUM], staged[REVIEW_ALBUM], discards, sources, pairs.values(), pairs)
     if bad:
         print("ERROR: " + "; ".join(bad), file=sys.stderr)

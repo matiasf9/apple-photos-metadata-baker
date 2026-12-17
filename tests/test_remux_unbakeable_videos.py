@@ -51,6 +51,13 @@ class RemuxPlanTests(unittest.TestCase):
         self.assertFalse(plan.lossless)
         self.assertIn("H.264", plan.describe())
 
+    def test_reencode_keeps_every_frame_at_its_original_time(self):
+        # Without these, the .mov muxer forced a guessed constant frame rate on variable-rate
+        # 3GP phone clips: frames were dropped and shifted, drifting against the audio.
+        args = remux.plan_remux("h263", "amr_nb").args
+        self.assertEqual(args[args.index("-fps_mode") + 1], "passthrough")
+        self.assertEqual(args[args.index("-enc_time_base:v") + 1], "demux")
+
     def test_incompatible_audio_alone_is_not_lossless(self):
         # MJPEG video copied but MP2 audio transcoded: must not be reported as a pure stream copy.
         plan = remux.plan_remux("mjpeg", "mp2")
