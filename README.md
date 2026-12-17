@@ -114,3 +114,7 @@ More background on every pitfall this handles is in [docs/LESSONS.md](docs/LESSO
 The tests cover the decision logic: date and location comparison, pairing originals with
 copies, what is safe to delete, backup completeness, and quality thresholds. They never touch
 your library.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Use at your own risk: keep the backup and Recently Deleted until you have checked your photos.
