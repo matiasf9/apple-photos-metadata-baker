@@ -43,7 +43,7 @@ def build_export_options(force_download, timeout, edited=False, convert_to_jpeg=
     GPSCoordinates for videos), so no sidecar round-trip is needed.
 
     overwrite=True keeps re-runs idempotent instead of producing "IMG_1234 (1).JPG" duplicates
-    that Step 3 would import twice.
+    that Step 4 would import twice.
 
     download_missing only fetches originals that aren't on disk (via Photos.app); everything
     else is still a plain filesystem export.

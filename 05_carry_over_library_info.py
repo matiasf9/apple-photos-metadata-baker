@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-Step 4: copy what lives only in the Photos library (not in the file) from each original in
+Step 5: copy what lives only in the Photos library (not in the file) from each original in
 "Mismatched_Metadata" to its re-imported copy in "Mismatched_Metadata_Fixed", so deleting the
 originals loses nothing that can be carried over: album membership, favorite, keywords, and
 title/caption when they hold real text.
 
 Named faces can't be set through AppleScript; Photos re-recognizes known people on its own.
 
-Pairs are found the same way Step 3 dedupes: export_temp/<original uuid>/ holds the baked
+Pairs are found the same way Step 4 dedupes: export_temp/<original uuid>/ holds the baked
 files, and the copy is the asset in the Fixed album with the same (filename, size).
-Assets also in "_pipeline_test" are superseded imports and never count as the copy.
+Assets also in the discard album are superseded imports and never count as the copy.
 
 Only adds; never removes anything. Re-running is safe. --dry-run prints the plan only.
 """
@@ -19,16 +19,7 @@ import collections
 import unicodedata
 from pathlib import Path
 
-SOURCE_ALBUM = "Mismatched_Metadata"
-FIXED_ALBUM = "Mismatched_Metadata_Fixed"
-DISCARD_ALBUM = "_pipeline_test"
-# Albums this pipeline creates. Never carried over: copying "_DELETE_originals" membership to
-# the copies would stage the keepers for deletion together with the originals.
-PIPELINE_ALBUMS = {SOURCE_ALBUM, FIXED_ALBUM, DISCARD_ALBUM, "_DELETE_originals", "_REVIEW_quality"}
-
-
-def is_pipeline_album(title):
-    return title in PIPELINE_ALBUMS or (title or "").startswith("photoscript_")
+from pipeline_common import SOURCE_ALBUM, FIXED_ALBUM, DISCARD_ALBUM, is_pipeline_album  # noqa: F401
 
 
 def _key(name):
@@ -144,7 +135,7 @@ def main():
         sys.exit(0)
 
     import photoscript
-    lib = photoscript.PhotosLibrary()
+    photoscript.PhotosLibrary()  # launches Photos if needed
     failures = []
 
     # Field changes, photo by photo.

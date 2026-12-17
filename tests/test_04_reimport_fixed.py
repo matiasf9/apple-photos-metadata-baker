@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from tests.helpers import load_script
 
-reimport = load_script("03_reimport_fixed")
+reimport = load_script("04_reimport_fixed")
 
 
 class ChunkGroupsTests(unittest.TestCase):

@@ -9,7 +9,7 @@ to import H.263/AMR 3GP files at all ("Cannot Import Item - Unknown error"), eve
 untouched originals it once held. This step remuxes each such video into a QuickTime .mov
 (stream copy when the codecs allow it, otherwise re-encoded to H.264/AAC), writes the same
 date/UTC-offset/GPS tags Step 2 writes for videos via osxphotos' ExifWriter, and drops the
-result into the photo's export_temp/<uuid>/ folder so Step 3 imports it like any other
+result into the photo's export_temp/<uuid>/ folder so Step 4 imports it like any other
 baked file.
 """
 import sys

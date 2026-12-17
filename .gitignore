@@ -10,3 +10,11 @@ __pycache__/
 
 # macOS metadata
 .DS_Store
+
+# Local agent settings and worktrees (personal)
+.claude/settings.local.json
+.claude/worktrees/
+
+# Backups and reports never belong in the repo
+*.zip
+_quality_report.json

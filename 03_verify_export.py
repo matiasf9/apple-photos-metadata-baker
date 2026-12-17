@@ -3,7 +3,7 @@
 Verify Step 2 (and 2b) output independently of the code that produced it: for every
 export_temp/<uuid>/ folder, read the baked tags back out of the file with exiftool and compare
 them to what Photos shows for that photo (date wall-clock, UTC offset, GPS; UTC creation date
-and GPS for videos). Run it before Step 3 - if anything here is wrong, the cleanup step would
+and GPS for videos). Run it before Step 4 - if anything here is wrong, the cleanup step would
 delete the only correct copy of that metadata.
 
 Exit status is non-zero if any file mismatches or any album photo has no export folder.
@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 import osxphotos
-from pipeline_common import REPORT_FILENAME
+from pipeline_common import REPORT_FILENAME, SOURCE_ALBUM
 
 VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".3gp", ".3g2", ".avi", ".mpg", ".mpeg", ".mts", ".m2ts"}
 # RAW companions Step 2 exports next to the JPEG (raw_photo=True). Photos treats the JPEG as
@@ -149,7 +149,7 @@ def read_tags(paths):
 def main():
     default_export_dir = Path(__file__).parent / "export_temp"
     parser = argparse.ArgumentParser(description="Verify baked metadata in the export directory against the Photos database.")
-    parser.add_argument("--album", type=str, default="Mismatched_Metadata", help="Album the export was made from.")
+    parser.add_argument("--album", type=str, default=SOURCE_ALBUM, help="Album the export was made from.")
     parser.add_argument("--export-dir", type=str, default=str(default_export_dir), help="Step 2's export directory.")
     parser.add_argument("--csv", type=str, help="Also write a per-file CSV of what was compared.")
     args = parser.parse_args()
@@ -217,7 +217,7 @@ def main():
         print(f"  ... and {len(findings) - 40} more (use --csv for the full list)")
     if mismatches or layout_problems or unexported or unknown:
         sys.exit(1)
-    print("Every exported file carries the date/offset/location Photos shows. Safe to run Step 3.")
+    print("Every exported file carries the date/offset/location Photos shows. Safe to run Step 4.")
 
 
 if __name__ == "__main__":

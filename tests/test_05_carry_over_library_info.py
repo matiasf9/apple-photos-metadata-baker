@@ -1,4 +1,3 @@
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,7 +5,7 @@ from types import SimpleNamespace
 
 from tests.helpers import load_script
 
-step4 = load_script("04_carry_over_library_info")
+step4 = load_script("05_carry_over_library_info")
 
 
 def photo(uuid, name="a.jpg", size=10, favorite=False, keywords=None, title=None, description=None):
@@ -27,9 +26,9 @@ class PairingTest(unittest.TestCase):
         (self.root / uuid / name).write_bytes(b"x" * size)
 
     def test_pairs_by_filename_and_size_ignoring_case_and_unicode_form(self):
-        self.export("S1", "Café.jpg", 5)
+        self.export("S1", "Cafe\u0301.jpg", 5)  # NFD on disk
         pairs, problems = step4.pair_sources_with_copies(
-            self.root, {"S1": photo("S1")}, [photo("K1", "CAFÉ.JPG", 5), photo("K2", "café.jpg", 6)])
+            self.root, {"S1": photo("S1")}, [photo("K1", "CAF\u00c9.JPG", 5), photo("K2", "caf\u00e9.jpg", 6)])
         self.assertEqual(pairs, {"S1": "K1"})
         self.assertEqual(problems, [])
 
@@ -50,7 +49,7 @@ class PairingTest(unittest.TestCase):
 
 class PipelineAlbumTest(unittest.TestCase):
     def test_staging_and_temp_albums_are_never_carried_over(self):
-        for title in ("_DELETE_originals", "_REVIEW_quality", "_pipeline_test", "Mismatched_Metadata",
+        for title in ("_DELETE_originals", "_REVIEW_quality", "_DELETE_discarded_copies", "Mismatched_Metadata",
                       "photoscript_20260921232634_RIUKwwlnka"):
             self.assertTrue(step4.is_pipeline_album(title), title)
         self.assertFalse(step4.is_pipeline_album("Summer 2009"))

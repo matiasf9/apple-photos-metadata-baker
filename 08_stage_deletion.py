@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Step 5: stage the cleanup without deleting anything. Fills two albums for you to review and
+Step 8: stage the cleanup without deleting anything. Fills two albums for you to review and
 delete by hand in Photos (⌘A, ⌘⌫ → Recently Deleted, recoverable for 30 days):
 
   _DELETE_originals  originals whose re-imported copy is lossless (same file, metadata baked)
@@ -8,34 +8,33 @@ delete by hand in Photos (⌘A, ⌘⌫ → Recently Deleted, recoverable for 30 
                       converted to JPEG, or an edited photo exported flattened) - keep these
                       unless you decide otherwise
 
-Superseded copies and test imports are already in "_pipeline_test"; this step checks that
-album holds no keeper and no original, so it can be deleted whole.
+Superseded copies (an import a re-generated file replaced) go to "_DELETE_discarded_copies";
+this step checks that album holds no keeper and no original, so it can be deleted whole.
 
-Refuses to stage anything unless Step 4 left nothing to carry over and every original pairs
+Refuses to stage anything unless Step 5 left nothing to carry over and every original pairs
 with exactly one copy. Re-running is safe (adds are verified and idempotent).
 """
 import sys
 import argparse
 from pathlib import Path
 
-DELETE_ALBUM = "_DELETE_originals"
-REVIEW_ALBUM = "_REVIEW_quality"
-LOSSY_EXTENSIONS = {".3gp", ".mpg", ".mpeg", ".bmp", ".gif"}
+from pipeline_common import DELETE_ALBUM, REVIEW_ALBUM, is_lossless_copy
 
 
-def is_lossless_copy(src):
-    """True when Step 2/2b put the original bytes in the copy and only rewrote metadata."""
-    if src.hasadjustments:
-        return False  # the copy is the flattened edit; the unedited original exists only here
-    return Path(src.original_filename).suffix.lower() not in LOSSY_EXTENSIONS
-
-
-def split_sources(sources, quality_verified=False):
-    """quality_verified: the non-lossless copies were checked against their originals and accepted."""
+def split_sources(sources, quality_passed=frozenset()):
+    """
+    Originals whose copy is lossless, or whose copy Step 7 compared and passed (quality_passed,
+    a set of uuids), are safe to delete; the rest go to the review album.
+    """
     delete, review = [], []
     for p in sources:
-        (delete if quality_verified or is_lossless_copy(p) else review).append(p.uuid)
+        (delete if is_lossless_copy(p) or p.uuid in quality_passed else review).append(p.uuid)
     return sorted(delete), sorted(review)
+
+
+def passed_uuids(report):
+    """UUIDs Step 7's quality report marks as passed."""
+    return {u for u, r in report.get("items", {}).items() if r.get("pass")}
 
 
 def stale_copies(fixed_uuids, keeper_uuids, discard_uuids):
@@ -69,12 +68,12 @@ def main():
     parser = argparse.ArgumentParser(description="Stage originals for deletion (nothing is deleted).")
     parser.add_argument("--export-dir", default=str(Path(__file__).parent / "export_temp"))
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--quality-verified", action="store_true",
-                        help="Stage the non-lossless originals for deletion too (only after comparing their copies).")
+    parser.add_argument("--quality-report", help="Step 7's _quality_report.json: originals whose copy passed go to "
+                        "the delete album too. Without it, every non-lossless original goes to the review album.")
     args = parser.parse_args()
 
     import importlib.util
-    spec = importlib.util.spec_from_file_location("step4", Path(__file__).parent / "04_carry_over_library_info.py")
+    spec = importlib.util.spec_from_file_location("step4", Path(__file__).parent / "05_carry_over_library_info.py")
     step4 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(step4)
     from pipeline_common import load_photosdb
@@ -92,10 +91,15 @@ def main():
     print("Loading Photos database...")
     sources, pairs, problems, changes, discards, fixed, staged = state()
     if problems or changes:
-        print(f"ERROR: run Step 4 first ({len(problems)} pairing problem(s), {len(changes)} copies still missing info).",
+        print(f"ERROR: run Step 5 first ({len(problems)} pairing problem(s), {len(changes)} copies still missing info).",
               file=sys.stderr)
         sys.exit(1)
-    delete, review = split_sources(sources.values(), args.quality_verified)
+    passed = set()
+    if args.quality_report:
+        import json
+        passed = passed_uuids(json.load(open(args.quality_report)))
+        print(f"Quality report: {len(passed)} non-lossless copies passed the comparison.")
+    delete, review = split_sources(sources.values(), passed)
     stale = stale_copies(fixed, pairs.values(), discards)
     problems = check_staging(delete, review, discards | set(stale), sources, pairs.values(), pairs)
     for name, want in ((DELETE_ALBUM, delete), (REVIEW_ALBUM, review)):

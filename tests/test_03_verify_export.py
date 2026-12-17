@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from tests.helpers import load_script
 
-verify = load_script("verify_export")
+verify = load_script("03_verify_export")
 
 MINUS3 = datetime.timezone(datetime.timedelta(hours=-3))
 

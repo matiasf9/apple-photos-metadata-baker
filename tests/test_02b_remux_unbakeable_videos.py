@@ -76,7 +76,7 @@ class RemuxPlanTests(unittest.TestCase):
 REPORT = """These photos from the source album were NOT successfully exported/baked.
 Do not delete them from the 'Mismatched_Metadata' album until resolved,
 or you will lose their manually-edited metadata permanently.
-Their export folders were removed so Step 3 won't re-import un-baked files.
+Their export folders were removed so Step 4 won't re-import un-baked files.
 
 Skipped (not downloaded from iCloud):
   IMG_9.HEIC (UUID: SKIP-1)

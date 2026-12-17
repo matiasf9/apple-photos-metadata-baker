@@ -8,7 +8,7 @@ import unicodedata
 from pathlib import Path
 import osxphotos
 import photoscript
-from pipeline_common import REPORT_FILENAME
+from pipeline_common import REPORT_FILENAME, FIXED_ALBUM
 
 # Step 2 only ever writes media into the per-photo folders, so anything there is importable
 # except sidecars/reports. A whitelist of "known" media extensions silently dropped real
@@ -149,7 +149,7 @@ def main():
     default_export_dir = Path(__file__).parent / "export_temp"
 
     parser = argparse.ArgumentParser(description="Import fixed photos back into Apple Photos.")
-    parser.add_argument("--album", type=str, default="Mismatched_Metadata_Fixed", help="Name of the Photos album to import into.")
+    parser.add_argument("--album", type=str, default=FIXED_ALBUM, help="Name of the Photos album to import into.")
     parser.add_argument("--export-dir", type=str, default=str(default_export_dir), help="Directory containing the fixed photos.")
     args = parser.parse_args()
 
@@ -266,21 +266,10 @@ def main():
         print("Re-run this step to try again; the ones already imported will be skipped.", file=sys.stderr)
         sys.exit(1)
 
-    # Display validation and cleanup instructions
-    print("\n" + "="*60)
-    print("VERIFICATION & CLEANUP INSTRUCTIONS")
-    print("="*60)
-    print("1. Open the Apple Photos application.")
-    print(f"2. Inspect the '{args.album}' album.")
-    print("   Verify that the dates, times, and locations are correctly preserved.")
-    print("3. Once you confirm the imported photos look perfect:")
-    print("   a. Open the 'Mismatched_Metadata' album in Apple Photos.")
-    print("   b. Select all photos inside this album (Cmd+A).")
-    print("   c. Press Command + Delete (⌘ + ⌫) to delete them from your Library.")
-    print("      (Note: Just pressing 'Delete' only removes them from the album.)")
-    print("   d. You can empty the 'Recently Deleted' album in Photos to erase them immediately.")
-    print(f"4. Finally, you can delete the temporary export folder: {export_path}")
-    print("="*60)
+    print(f"\nNext: look at a few photos in '{args.album}', then run 05_carry_over_library_info.py.")
+    print("Do NOT delete any originals yet - Steps 5-8 copy their albums/favorites over, back them up,")
+    print("and stage exactly what is safe to delete.")
+
 
 if __name__ == "__main__":
     main()

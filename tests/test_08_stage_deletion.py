@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from tests.helpers import load_script
 
-step5 = load_script("05_stage_deletion")
+step5 = load_script("08_stage_deletion")
 
 
 def src(uuid, name, edited=False):
@@ -20,10 +20,14 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(review, ["c", "d", "e", "f", "g"])
 
 
-    def test_quality_verified_stages_everything_for_deletion(self):
+    def test_copies_that_passed_the_quality_check_are_staged_for_deletion(self):
         delete, review = step5.split_sources([src("a", "IMG.JPG"), src("c", "MOV1.3gp"), src("g", "x.jpg", edited=True)],
-                                             quality_verified=True)
-        self.assertEqual((delete, review), (["a", "c", "g"], []))
+                                             quality_passed={"c"})
+        self.assertEqual((delete, review), (["a", "c"], ["g"]))
+
+    def test_passed_uuids_reads_the_report(self):
+        report = {"items": {"c": {"pass": True}, "g": {"pass": False, "reasons": ["ssim"]}}}
+        self.assertEqual(step5.passed_uuids(report), {"c"})
 
     def test_stale_copies_are_fixed_album_members_that_are_not_keepers(self):
         self.assertEqual(step5.stale_copies({"k1", "k2", "old", "d1"}, {"k1", "k2"}, {"d1"}), ["old"])

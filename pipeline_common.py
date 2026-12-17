@@ -3,9 +3,39 @@ import re
 import sys
 import datetime
 import shutil
+from pathlib import Path
+
+# Album names. The source/fixed names are what Steps 1 and 4 create; the three staging albums
+# are created by Step 8 and are the only ones you delete photos from.
+SOURCE_ALBUM = "Mismatched_Metadata"          # originals whose edited date/place lives only in the database
+FIXED_ALBUM = "Mismatched_Metadata_Fixed"     # re-imported copies with the metadata baked into the file
+DELETE_ALBUM = "_DELETE_originals"            # Step 8: originals that are safe to delete
+REVIEW_ALBUM = "_REVIEW_quality"              # Step 8: originals whose copy isn't byte-for-byte lossless
+DISCARD_ALBUM = "_DELETE_discarded_copies"    # superseded/test imports in the Fixed album
+PIPELINE_ALBUMS = {SOURCE_ALBUM, FIXED_ALBUM, DELETE_ALBUM, REVIEW_ALBUM, DISCARD_ALBUM}
+
+
+def is_pipeline_album(title):
+    """Albums this pipeline creates (plus photoscript's temporary ones). Never carried over to
+    the copies: copying DELETE_ALBUM membership would stage the keepers for deletion too."""
+    return title in PIPELINE_ALBUMS or (title or "").startswith("photoscript_")
+
+
+# Formats Step 2/2b cannot carry over byte-for-byte: BMP/GIF become JPEG, and MPEG-1 / 3GP
+# video is re-encoded to H.264 (QuickTime can't hold MPEG-1, Photos won't import 3GP).
+LOSSY_EXTENSIONS = {".3gp", ".3g2", ".mpg", ".mpeg", ".bmp", ".gif"}
+
+
+def is_lossless_copy(src):
+    """True when Step 2/2b put the original bytes in the copy and only rewrote metadata. An
+    edited photo's copy is the flattened edit: the unedited original exists only in Photos."""
+    if src.hasadjustments:
+        return False
+    return Path(src.original_filename).suffix.lower() not in LOSSY_EXTENSIONS
+
 
 # Written by Step 2 at the root of the export directory when some photos could not be baked;
-# Step 3 warns if it is present.
+# Step 4 warns if it is present.
 REPORT_FILENAME = "_NOT_EXPORTED_do_not_delete_from_Mismatched_Metadata.txt"
 
 
@@ -14,7 +44,7 @@ def export_destination(export_root, photo):
     Each photo gets its own folder, named by its Photos UUID. Original filenames collide
     constantly in a Photos library (IMG_0001.JPG from several devices, WhatsApp, camera-roll
     rollovers), and a flat folder with overwrite=True would silently replace one photo's
-    export with another's - which Step 3 would then never import while the cleanup step
+    export with another's - which Step 4 would then never import while the cleanup step
     deletes the original. Per-photo folders keep the original filename intact and keep a Live
     Photo's still + video (and RAW pair) together.
     """
@@ -41,13 +71,13 @@ def clear_export_folder(folder):
     Remove a photo's export folder. Used before every export so a re-run rebuilds the folder
     from scratch (overwrite=True only replaces same-named files, so e.g. a BMP converted to
     JPEG on a later run would otherwise sit next to the stale BMP), and after a failure so
-    export_temp/ only ever holds files whose metadata was actually baked: Step 3 imports
+    export_temp/ only ever holds files whose metadata was actually baked: Step 4 imports
     everything in it and the cleanup step deletes the originals afterwards.
     """
     shutil.rmtree(folder, ignore_errors=True)
 
 
-# --- Step 2's "not exported" report: written by Step 2, edited by Step 2b, checked by Step 3.
+# --- Step 2's "not exported" report: written by Step 2, edited by Step 2b, checked by Step 4.
 # Human-readable on purpose (the user reads it before deleting anything), so the writer and
 # the parser live together here and are round-trip tested.
 
@@ -62,7 +92,7 @@ def format_report(album, skipped, failed):
         "These photos from the source album were NOT successfully exported/baked.",
         f"Do not delete them from the '{album}' album until resolved,",
         "or you will lose their manually-edited metadata permanently.",
-        "Their export folders were removed so Step 3 won't re-import un-baked files.",
+        "Their export folders were removed so Step 4 won't re-import un-baked files.",
         "",
         "Skipped (not downloaded from iCloud):",
     ]
@@ -138,7 +168,7 @@ def load_photosdb():
 
 def add_export_arguments(parser, default_export_dir):
     """The --album / --export-dir / --force-download / --download-timeout options Step 2 and 2b share."""
-    parser.add_argument("--album", type=str, default="Mismatched_Metadata", help="Name of the Photos album to export from.")
+    parser.add_argument("--album", type=str, default=SOURCE_ALBUM, help="Name of the Photos album to export from.")
     parser.add_argument("--export-dir", type=str, default=str(default_export_dir), help="Directory to export photos to.")
     parser.add_argument(
         "--force-download",
