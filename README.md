@@ -1,5 +1,7 @@
 # Apple Photos Metadata Baker
 
+[![Tests](https://github.com/matiasf9/apple-photos-metadata-baker/actions/workflows/test.yml/badge.svg)](https://github.com/matiasf9/apple-photos-metadata-baker/actions/workflows/test.yml)
+
 When you fix a photo's **date, time or location** in Apple Photos, Photos saves the fix in its
 own database, not in the file. Export the photo, move to Google Photos or any other app, or
 just copy the files, and the fix is gone.
@@ -20,6 +22,18 @@ you already use it.
 ---
 
 ## How it works
+
+```mermaid
+flowchart LR
+    S1["1. Detect<br/>mismatches"] --> S2["2/2b. Export,<br/>remux & bake"]
+    S2 --> S3["3. Verify<br/>EXIF/GPS"]
+    S3 --> S4["4/5. Re-import &<br/>carry albums"]
+    S4 --> S6["6. Backup<br/>originals (.zip)"]
+    S6 --> S7["7. Quality<br/>check (SSIM)"]
+    S7 --> S8["8. Stage<br/>albums"]
+    S8 --> U["You: ⌘⌫<br/>(30d undo)"]
+    U --> S9["9. Verify<br/>after deletion"]
+```
 
 | Step | Script | What it does | Changes your library? |
 |---|---|---|---|
@@ -104,6 +118,46 @@ you have looked at your photos.
 | Hidden photos, Shared Album items | Skipped by Step 1 |
 
 More background on every pitfall this handles is in [docs/LESSONS.md](docs/LESSONS.md).
+
+## Example output (illustrative)
+
+Anonymized example of what Step 1 (`--dry-run`) and the Step 8/9 safety gates look like:
+
+```text
+# Step 1 (--dry-run)
+Scanning Apple Photos library...
+Flagged 1,240 items:
+  date mismatch:       812
+  location mismatch:   295
+  date + location:     133
+Skipped (tz_only / same_instant): 418 (not manual edits)
+
+# Step 8 (stage deletion)
+_DELETE_originals:        1,196 (lossless or passed quality check)
+_REVIEW_quality:             44 (edited/converted - review manually)
+_DELETE_discarded_copies:     3 (superseded imports)
+Staging verified. Nothing was deleted.
+
+# Step 9 (verify after deletion)
+Originals in Recently Deleted: 1,196 / 1,196
+Kept copies live:              1,196 / 1,196
+Pairing problems:                  0
+Metadata differences:              0
+Other items in Recently Deleted:  12 (matches pre-deletion count)
+```
+
+## Install as an AI Agent Skill
+
+This repo ships a standalone `SKILL.md` package in [skills/bake-photos-metadata/SKILL.md](skills/bake-photos-metadata/SKILL.md) (for Agensi, `npx skills`, Cursor, Codex, and other `SKILL.md`-compatible agents) alongside the repo-local skill in `.claude/skills/bake-photos-metadata/SKILL.md`.
+
+To build a reproducible standalone `.zip` bundle (no duplicated scripts in git):
+
+```bash
+python3 build_skill_zip.py
+# Produces and verifies: dist/bake-photos-metadata-1.0.0.zip
+```
+
+See [docs/AGENSI_LISTING.md](docs/AGENSI_LISTING.md) for ready-to-use marketplace listing copy.
 
 ## Tests
 

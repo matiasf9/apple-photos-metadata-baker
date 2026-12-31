@@ -18,3 +18,6 @@ __pycache__/
 # Backups and reports never belong in the repo
 *.zip
 _quality_report.json
+
+# Built standalone skill archives
+dist/
