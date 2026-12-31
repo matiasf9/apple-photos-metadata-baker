@@ -1,0 +1,25 @@
+[project]
+name = "apple-photos-metadata-baker"
+version = "1.0.0"
+description = "Bake the date, time and location you fixed in Apple Photos into the files themselves, verify everything, and safely remove the originals."
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.10"
+dependencies = [
+    "osxphotos>=0.78.3",
+    "photoscript>=0.6.1",
+]
+keywords = [
+    "apple-photos",
+    "exif",
+    "exiftool",
+    "macos",
+    "metadata",
+    "osxphotos",
+    "agent-skills",
+]
+
+[project.urls]
+Homepage = "https://github.com/matiasf9/apple-photos-metadata-baker"
+Repository = "https://github.com/matiasf9/apple-photos-metadata-baker"
+Issues = "https://github.com/matiasf9/apple-photos-metadata-baker/issues"
